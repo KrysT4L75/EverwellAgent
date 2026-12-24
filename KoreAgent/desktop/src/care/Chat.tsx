@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Copy, MessageSquareText, Plus, Send, ShieldCheck } from 'lucide-react'
+import {
+  ArrowUp, BadgePlus, Bell, ChevronDown, Copy, Ellipsis, HeartPulse, Menu, MessageCircle, PanelRightOpen,
+  Pencil, Pin, PinOff, Search, Settings2, ShieldCheck, Square, SquarePen, Trash2, Wrench, X,
+} from 'lucide-react'
 import { useConfirmAction } from '../ConfirmDialog'
-import { RpcError, rpc } from '../rpc'
-import type { Approval, Conversation, Message } from '../types'
-import { Load, privacy, Problem } from './Common'
+import { RpcError, careRpc, rpc } from '../rpc'
+import { initialChannel, type Channel, type Workspace } from '../apiConfig'
+import { reduceAgentEvent, type LiveRunState } from '../liveState'
+import { ArtifactInline, InlineApproval, LiveRun, MessageBubble, PlanDecision as GeneralPlan, RenameForm, TaskPanel } from '../ChatParts'
+import type { Approval, Artifact, Conversation, Message, PermissionScope, Task } from '../types'
+import { Load, Problem } from './Common'
 import { contextLabels, type Metric, metricLabel, type Notify, type OpenChat, type Page } from './data'
 import { sourceUrl } from './Guides'
-import { PlanDecision, planPrompt } from './Plans'
+import { PlanDecision } from './Plans'
 import { useInvalidate, type CareData } from './queries'
+import type { Navigation } from './CareApp'
+import { destination, medicationDraft, type MedicationDraft } from './channel'
 
 const actionLabels: Record<string, string> = {
   automation_create: '安排一次复盘', health_log: '保存测量记录', health_correct: '更正测量记录', care_profile_update: '修改个人档案',
@@ -25,7 +33,7 @@ const fieldLabels: Record<string, string> = {
 function ApprovalCard({ item, data }: { item: Approval, data: CareData }) {
   const invalidate = useInvalidate()
   const decision = useMutation({
-    mutationFn: (approve: boolean) => rpc.call(approve ? 'approval.approve' : 'approval.deny',
+    mutationFn: (approve: boolean) => careRpc.call(approve ? 'approval.approve' : 'approval.deny',
       { approval_id: item.id, scope: 'once' }),
     onSuccess: () => invalidate('approvals'),
   })
@@ -82,181 +90,334 @@ export function Reply({ text, sources }: { text: string, sources: Set<string> })
   }}>{text}</ReactMarkdown>
 }
 
-type Draft = { text: string, plan: boolean }
-type Drafts = Record<string, Draft>
-type Request = Parameters<OpenChat>[0]
-const emptyDraft: Draft = { text: '', plan: false }
-const starters = [
-  { label: '制定七天计划', text: planPrompt, plan: true },
-  { label: '回顾近期记录', text: '请帮我回顾近七天的测量记录，按单位和测量场景分开，标明没有记录的日期。', plan: false },
-  { label: '准备复诊问题', text: '请结合近三十天的记录，帮我整理下次复诊可以向医生确认的问题。', plan: false },
-]
+type Thread = { id: string, channel: Workspace }
+type Draft = { text: string, plan: boolean, channel: Channel }
+type Props = {
+  nav: Navigation, data: CareData, open: boolean, toggle(): void, request?: Parameters<OpenChat>[0],
+  go(page: Page): void, notify: Notify, due: number,
+  promptMedication(draft: MedicationDraft, clear: () => void): void
+}
 
-export default function Chat({ data, open, request, go, notify, onDraft }: {
-  data: CareData, open: boolean, request?: Request, go(page: Page): void, notify: Notify, onDraft(dirty: boolean): void
-}) {
+const urls = { general: rpc, care: careRpc }
+const names = { general: '日常', care: '健康' }
+const blank: Thread = { id: '', channel: 'general' }
+const emptyDraft: Draft = { text: '', plan: false, channel: 'auto' }
+const keyOf = (row: Thread) => row.channel + ':' + row.id
+function pins(): string[] {
+  try {
+    const ids = JSON.parse(localStorage.getItem('koreagent:pinned-conversations') || '[]')
+    return Array.isArray(ids) ? ids : []
+  } catch { return [] }
+}
+
+export default function Chat({ nav, data, open, toggle, request, go, notify, due, promptMedication }: Props) {
   const confirm = useConfirmAction()
+  const cache = useQueryClient()
   const invalidate = useInvalidate()
-  const [selected, setSelected] = useState<string | null>(null)
-  const [drafts, setDrafts] = useState<Drafts>({})
-  const [sender, setSender] = useState<string | null>(null)
-  const [outgoing, setOutgoing] = useState<{ text: string, previous: number } | null>(null)
-  const [failure, setFailure] = useState<{ id: string, error: unknown } | null>(null)
+  const [thread, setThread] = useState<Thread>(blank)
+  const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({
+    [keyOf(blank)]: { ...emptyDraft, channel: initialChannel(window.location.search) },
+  }))
+  const [outgoing, setOutgoing] = useState<{ key: string, text: string, previous: number }>()
+  const [failure, setFailure] = useState<{ key: string, error: unknown }>()
+  const [drawer, setDrawer] = useState(false)
+  const [extras, setExtras] = useState(false)
+  const [options, setOptions] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const [pinned, setPinned] = useState(pins)
+  const [live, setLive] = useState<LiveRunState | null>(null)
   const scroll = useRef<HTMLDivElement>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  const enabled = open && data.connected
-  const conversations = useQuery({
-    queryKey: ['care', 'conversations'], enabled,
-    queryFn: async () => (await rpc.call<{ conversations: Conversation[] }>('conversation.list', { limit: 200 })).conversations,
+  const { id, channel } = thread
+  const key = keyOf(thread)
+  const care = channel === 'care'
+  const current = urls[channel]
+  const draft = drafts[key] || emptyDraft
+  const change = (patch: Partial<Draft>) => setDrafts(prev => ({
+    ...prev, [key]: { ...(prev[key] || emptyDraft), ...patch },
+  }))
+  const target = destination(draft.text, draft.channel, channel)
+  const med = draft.channel === 'general' ? null : medicationDraft(draft.text, data.timezone)
+  const refresh = () => Promise.all([
+    invalidate('thread','conversations','runs','plans','approvals','preferences','summary','profile','reviews'),
+    ...['conversation','conversations','runs','tasks','approvals','artifacts'].map(name =>
+      cache.invalidateQueries({ queryKey: [name] })),
+  ])
+  const select = (next: Thread) => {
+    setThread(next)
+    setLive(null)
+    setDrawer(false)
+    setOptions(false)
+    setRenaming(false)
+    setExtras(false)
+  }
+  const general = useQuery({
+    queryKey: ['conversations'],
+    queryFn: async () => (await rpc.call<{ conversations: Conversation[] }>('conversation.list', {limit: 200})).conversations,
+  })
+  const health = useQuery({
+    queryKey: ['care','conversations'], enabled: data.connected,
+    queryFn: async () => (await careRpc.call<{ conversations: Conversation[] }>('conversation.list',{limit:200})).conversations,
+  })
+  const rows = [
+    ...(general.data || []).map(row => ({ ...row, channel: 'general' as const })),
+    ...(health.data || []).map(row => ({ ...row, channel: 'care' as const })),
+  ].sort((a,b) => Number(pinned.includes(b.id)) - Number(pinned.includes(a.id)) || b.updated_at.localeCompare(a.updated_at))
+  const detail = useQuery({
+    queryKey: care ? ['care','thread',id] : ['conversation',id], enabled: !!id,
+    queryFn: () => current.call<{ conversation: Conversation, messages: Message[] }>('conversation.get',{conversation_id:id}),
   })
   const sources = useQuery({
-    queryKey: ['care', 'sources'], enabled, staleTime: Infinity,
-    queryFn: async () => (await rpc.call<{ sources: { url: string }[] }>('guideline.sources')).sources,
+    queryKey: ['care','sources'], enabled: data.connected && care, staleTime: Infinity,
+    queryFn: async () => (await careRpc.call<{sources:{url:string}[]}>('guideline.sources')).sources,
   })
-  const allowed = new Set(sources.data?.flatMap(source => sourceUrl(source.url) || []) || [])
-  const id = selected ?? ''
-  const draft = drafts[id] || emptyDraft
-  const update = (patch: Partial<Draft>) => setDrafts(previous => ({
-    ...previous, [id]: { ...(previous[id] || emptyDraft), ...patch },
-  }))
-  const thread = useQuery({
-    queryKey: ['care', 'thread', id], enabled: enabled && !!id,
-    queryFn: () => rpc.call<{ conversation: Conversation, messages: Message[] }>('conversation.get', { conversation_id: id }),
+  const tasks = useQuery({
+    queryKey: ['tasks',id], enabled: !!id && !care,
+    queryFn: async () => (await rpc.call<{ tasks:Task[] }>('task.list',{conversation_id:id,limit:100})).tasks,
   })
-  useEffect(() => {
-    if (selected == null && conversations.data) setSelected(conversations.data[0]?.id || '')
-  }, [conversations.data, selected])
+  const artifacts = useQuery({
+    queryKey: ['artifacts',id], enabled: !!id && !care,
+    queryFn: async () => (await rpc.call<{ artifacts:Artifact[] }>('artifact.list',{conversation_id:id,limit:50})).artifacts,
+  })
+  const pin = () => {
+    const next = pinned.includes(id) ? pinned.filter(i => i !== id) : [...pinned,id]
+    setPinned(next)
+    try { localStorage.setItem('koreagent:pinned-conversations', JSON.stringify(next)) } catch { /* Session only. */ }
+    setOptions(false)
+  }
+  const edit = useMutation({
+    mutationFn: ({ title, row }: { title?: string, row: Thread }) => urls[row.channel].call(
+      title ? 'conversation.rename' : 'conversation.delete', {conversation_id:row.id, ...(title && {title})}),
+    onSuccess: (_, { title, row }) => {
+      setRenaming(false)
+      if (!title) {
+        cache.removeQueries({queryKey:['conversation',row.id]})
+        if (keyOf(row) === key) select(blank)
+      }
+      void refresh()
+    },
+    onError: () => notify('无法修改对话。请检查是否有任务进行中。'),
+  })
+  const action = useMutation({
+    mutationFn: ({ method, params }: { method: string, params: Record<string, unknown> }) => current.call(method, params),
+    onSuccess: () => refresh(),
+  })
+  const approve = (item: Approval, yes: boolean, scope: PermissionScope) =>
+    action.mutate({method: yes ? 'approval.approve':'approval.deny',params:{approval_id:item.id, scope}})
+
   useEffect(() => {
     if (!request) return
-    const target = request.conversation || ''
-    setSelected(target)
-    if (request.prompt) setDrafts(previous => {
-      const existing = previous[target]?.text || ''
-      const text = existing && !existing.includes(request.prompt!) ? existing + '\n' + request.prompt : existing || request.prompt!
-      return { ...previous, [target]: { text, plan: !!request.plan } }
+    const next: Thread = { channel:'care',id:request.conversation || '' }
+    const k = keyOf(next)
+    select(next)
+    if (request.prompt) setDrafts(prev => {
+      const existing = prev[k]?.text || ''
+      const text = existing.includes(request.prompt!) ? existing : [existing,request.prompt].filter(Boolean).join('\n')
+      return {...prev, [k]: { text, plan: !!request.plan, channel:'auto' }}
     })
+    input.current?.focus()
   }, [request])
-  useEffect(() => onDraft(Object.values(drafts).some(draft => !!draft.text.trim())), [drafts, onDraft])
-
-  const messages = visibleMessages(thread.data?.messages || [])
-  const run = data.runs.data?.find(item => item.conversation_id === id && ['running', 'pending'].includes(item.status))
-  const approvals = data.approvals.data?.filter(item => item.conversation_id === id) || []
-  const pending = data.plans.data?.filter(item => item.owner_conversation_id === id && item.status === 'pending') || []
-  const waiting = sender === id || !!run
   useEffect(() => {
-    if (open && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [open, id, messages.length, approvals.length, pending.length, waiting])
+    if (!nav.action) return
+    if (nav.action.conversation !== undefined) select({channel:'general',id:nav.action.conversation})
+    if (nav.action.mode) change({ plan:nav.action.mode === 'plan' })
+  }, [nav.action])
+  useEffect(() => rpc.on('agent.event', e => {
+    if (!care && id && e?.conversation_id === id) setLive(previous => reduceAgentEvent(previous, e))
+  }), [id,care])
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || document.querySelector('dialog[open],[role=alertdialog]')) return
+      setExtras(false); setOptions(false); setDrawer(false); setRenaming(false)
+    }
+    const outside = (e: MouseEvent) => {
+      if (!(e.target as Element).closest('[data-menu]')) { setExtras(false); setOptions(false) }
+    }
+    document.addEventListener('keydown', close)
+    document.addEventListener('pointerdown', outside)
+    return () => { document.removeEventListener('keydown', close); document.removeEventListener('pointerdown', outside) }
+  }, [])
+
+  const allowed = new Set(sources.data?.flatMap(source => sourceUrl(source.url) || []) || [])
+  const raw = detail.data?.messages || []
+  const messages = visibleMessages(raw)
+  const runs = care ? data.runs.data : nav.generalRuns
+  const recent = runs?.find(r => r.conversation_id === id)
+  const run = runs?.find(r => r.conversation_id === id && ['pending','running'].includes(r.status))
+  const approvals = (care ? data.approvals.data : nav.approvals)?.filter(a => a.conversation_id === id) || []
+  const plans = care ? data.plans.data?.filter(p => p.owner_conversation_id === id && p.status === 'pending') || [] : []
+  const waiting = outgoing?.key === key || !!run
   const send = useMutation({
     mutationFn: async () => {
       const text = draft.text.trim()
-      let conversation = id
-      setSender(id)
-      setFailure(null)
-      setOutgoing({ text, previous: messages.length })
+      const client = urls[target]
+      const newThread = !id || target !== channel
+      let destinationKey = key
+      let selectedId = id
+      setFailure(undefined)
       try {
-        if (!conversation) {
-          const result = await rpc.call<{ conversation: Conversation }>('conversation.create')
-          conversation = result.conversation.id
-          setSelected(conversation)
-          setSender(conversation)
-          void invalidate('conversations')
+        if (newThread) {
+          const created = await client.call<{conversation: Conversation}>('conversation.create')
+          const next = { channel:target, id:created.conversation.id }
+          destinationKey = keyOf(next)
+          selectedId = next.id
+          select(next)
+          void cache.invalidateQueries({queryKey:target === 'care' ? ['care','conversations'] : ['conversations']})
         }
-        setDrafts(previous => ({ ...previous, [id]: emptyDraft }))
-        await rpc.call('conversation.send', { conversation_id: conversation, content: text, mode: draft.plan ? 'plan' : 'normal' })
+        setOutgoing({key:destinationKey,text,previous:newThread ? 0 : messages.length})
+        setDrafts(prev => ({...prev,[key]:emptyDraft,[destinationKey]:{...emptyDraft,channel:draft.channel}}))
+        await client.call('conversation.send',{conversation_id:selectedId,content:text,mode:draft.plan ? 'plan':'normal'})
       } catch (error) {
-        if (error instanceof RpcError && error.message === 'Request cancelled') notify('已停止回复。')
+        if (error instanceof RpcError && /cancelled|interrupted/i.test(error.message)) notify('已停止回复。')
         else {
-          setFailure({ id: conversation, error })
-          setDrafts(previous => ({ ...previous, [conversation]: draft }))
+          setFailure({key:destinationKey,error})
+          setDrafts(prev => ({...prev,[destinationKey]:draft}))
         }
       } finally {
-        await invalidate('thread', 'conversations', 'runs', 'plans', 'approvals', 'preferences', 'summary', 'profile', 'reviews')
-        setSender(null)
-        setOutgoing(null)
+        await refresh()
+        setOutgoing(undefined)
+        setLive(null)
       }
     },
   })
-  const cancel = useMutation({
-    mutationFn: (run_id: string) => rpc.call('run.cancel', { run_id }),
-    onSuccess: () => invalidate('runs', 'approvals', 'thread'),
-  })
-  const canSend = enabled && !!draft.text.trim() && !send.isPending && !run && (!id || !!thread.data)
-  const submit = () => { if (canSend) send.mutate() }
-  const addPrompt = (starter: Draft) => {
-    update({ text: [draft.text.trim(), starter.text].filter(Boolean).join('\n'), plan: starter.plan })
-    input.current?.focus()
+  const canSend = !!draft.text.trim() && !send.isPending && !run && (!id || !!detail.data) &&
+    (med || target === 'care' ? data.connected : rpc.status === 'connected')
+  const submit = () => {
+    if (!canSend) return
+    if (med) promptMedication(med, () => change(emptyDraft))
+    else send.mutate()
   }
-  const copyReply = async (article: HTMLElement) => {
-    try {
-      // Copy the visible answer and only the source links that passed the local allowlist.
-      const body = article.querySelector<HTMLElement>('.care-answer')!
-      const links = Array.from(body.querySelectorAll('a'), a => a.href)
-      await navigator.clipboard.writeText([body.innerText, ...new Set(links)].join('\n'))
-      notify('已复制回复和其中的来源。请留意剪贴板中的健康信息。')
-    } catch {
-      notify('无法访问系统剪贴板，请直接选中回复文字复制。')
+  const empty = !messages.length && !waiting && failure?.key !== key && (!id || !!detail.data)
+  useEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [key,messages.length,approvals.length,plans.length,waiting,live?.content,nav.active])
+  useEffect(() => {
+    if (input.current) {
+      input.current.style.height = 'auto'
+      input.current.style.height = Math.min(160, input.current.scrollHeight) + 'px'
     }
-  }
-  return <div className="care-chat" hidden={!open}>
-    <aside className="care-history">
-      <div className="care-line"><h2>对话历史</h2>
-        <button onClick={() => setSelected('')} disabled={sender === ''}><Plus size={15}/>新对话</button></div>
-      <Load query={conversations}/>
-      <div className="care-history-list">
-        {conversations.data?.map(item => <button key={item.id} title={item.title}
-          aria-current={id === item.id ? 'true' : undefined} onClick={() => setSelected(item.id)}>
-          <span>{item.title}</span>
-          {data.approvals.data?.some(a => a.conversation_id === item.id) ? <small>待确认</small> :
-            drafts[item.id]?.text && <small>草稿</small>}
-        </button>)}
+  }, [draft.text,nav.active,open])
+  return <>
+    {drawer && <button className="ew-history-mask" onClick={() => setDrawer(false)} aria-label="关闭会话列表"/>}
+    <aside className={'ew-history' + (drawer ? ' expanded' : '')} aria-label="会话列表">
+      <header><span>Everwell</span><button onClick={nav.openCommands} aria-label="操作面板" title="操作面板"><Search size={16}/></button>
+        <button onClick={()=>setDrawer(false)} className="ew-mobile" aria-label="收起会话"><X size={16}/></button></header>
+      <button className="ew-new" onClick={()=>{select(blank); input.current?.focus()}}><SquarePen size={16}/>新对话</button>
+      <div className="ew-recents">最近对话</div>
+      <div className="ew-threads">
+        <Problem error={general.error || health.error} retry={refresh}/>
+        {!rows.length && !general.isPending && !health.isPending && <small>还没有对话</small>}
+        {rows.map(row => {
+          const k = keyOf(row)
+          const pending = (row.channel === 'care' ? data.approvals.data : nav.approvals)?.some(item => item.conversation_id === row.id)
+          const Icon = pinned.includes(row.id) ? Pin : row.channel === 'care' ? HeartPulse : MessageCircle
+          return <button key={k} aria-current={key === k ? 'true' : undefined} onClick={()=>select({id:row.id,channel:row.channel})}
+            title={names[row.channel] + ' · ' + row.title}>
+            <Icon size={15} aria-label={names[row.channel]}/><span>{row.title}</span>
+            {pending ? <small>待确认</small> : drafts[k]?.text ? <small>草稿</small> : null}
+          </button>
+        })}
+      </div>
+      <div className="ew-navfoot">
+        <div data-menu>
+          <button aria-expanded={extras} onClick={()=>setExtras(!extras)}><Wrench size={16}/>工具与设置
+            {!!nav.approvals.length && <small>{nav.approvals.length} 项审批</small>}<ChevronDown size={14}/></button>
+          {extras && <div className="ew-menu">{nav.tools.map(([view,label,Icon]) =>
+            <button key={view} onClick={()=>{ setDrawer(false);setExtras(false);nav.openTool(view) }}><Icon size={15}/>{label}</button>)}</div>}
+        </div>
+        <button onClick={()=>{setDrawer(false);go('settings')}}><Settings2 size={16}/>模型设置</button>
       </div>
     </aside>
-    <section className="care-thread">
-      <header className="care-line"><h3>{thread.data?.conversation.title || '新对话'}</h3>
-        {data.model.data && !data.model.data.configured &&
-          <button onClick={() => go('settings')}>设置 DeepSeek 密钥</button>}</header>
-      <div className="care-messages" ref={scroll}>
-        {!!id && <Load query={thread}/>}
-        {!messages.length && !waiting && (!id || thread.data) && <div className="care-starters">
-          <MessageSquareText size={27}/><h2>今天想聊什么？</h2>
-          <p>选择一个起点，编辑好问题后再发送。</p>
-          <div className="care-tools">{starters.map(item => <button key={item.label}
-            onClick={() => addPrompt(item)}>{item.label}</button>)}</div>
+    <section className="ew-thread">
+      <header className="ew-head">
+        <button className="ew-mobile" aria-label="打开会话列表" onClick={()=>setDrawer(true)}><Menu size={18}/></button>
+        {renaming ? <RenameForm initial={detail.data?.conversation.title || ''} cancel={()=>setRenaming(false)}
+          save={title=>edit.mutate({row:thread,title})}/> : <h2>{detail.data?.conversation.title || '新对话'}</h2>}
+        {!!id && !renaming && <div data-menu>
+          <button title="对话操作" aria-label="对话操作" aria-expanded={options} onClick={()=>setOptions(!options)}><Ellipsis size={18}/></button>
+          {options && <div className="ew-menu">
+            <button onClick={()=>{setOptions(false);setRenaming(true)}}><Pencil size={14}/>重命名</button>
+            <button onClick={pin}>{pinned.includes(id)? <PinOff size={14}/>:<Pin size={14}/>}{pinned.includes(id)?'取消置顶':'置顶'}</button>
+            {!care && recent && <button onClick={()=>{setOptions(false);nav.openRun(recent.id)}}>查看运行</button>}
+            {!care && <button disabled={waiting} onClick={async()=>{
+              setOptions(false)
+              if (await confirm({title:'删除这个会话？',message:'会话及其消息将被删除。',confirmLabel:'删除会话',destructive:true}))
+                edit.mutate({row:thread})
+            }}><Trash2 size={14}/>删除会话</button>}
+          </div>}
         </div>}
-        {messages.map((item, index) => <article className={`care-bubble ${item.role}${item.urgent ? ' urgent' : ''}`} key={index}>
-          {item.role === 'assistant' ? <>
-            {item.urgent && <strong role="alert">请优先联系当地急救</strong>}
-            <div className="care-answer"><Reply text={item.content} sources={allowed}/></div>
-            <button className="care-quiet" title="复制到系统剪贴板，可能包含健康信息"
-              onClick={e => void copyReply(e.currentTarget.parentElement!)}><Copy size={14}/>复制回复</button>
-          </> : item.content}
-        </article>)}
-        {sender === id && outgoing && messages.length === outgoing.previous && !failure &&
-          <article className="care-bubble user">{outgoing.text}</article>}
-        {waiting && !approvals.length && <p role="status" className="care-muted">正在核对资料…</p>}
-        {pending.map(plan => <PlanDecision key={plan.id} {...{ plan, notify }}/>)}
-        {approvals.map(item => <ApprovalCard key={item.id} {...{ item, data }}/>)}
-        {failure?.id === id && <Problem error={failure.error}/>}
-        <Problem error={cancel.error}/>
-      </div>
-      <div className="care-compose">
-        <textarea ref={input} rows={3} aria-label="健康对话内容" placeholder="输入问题，Shift + Enter 换行"
-          value={draft.text} disabled={sender === id}
-          onChange={e => { update({ text: e.target.value }); if (failure?.id === id) setFailure(null) }}
-          onKeyDown={e => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() }
-          }}/>
-        <div className="care-line"><select value={draft.plan ? 'plan' : 'normal'} aria-label="对话方式"
-          onChange={e => update({ plan: e.target.value === 'plan' })}>
-          <option value="normal">日常对话</option><option value="plan">制定计划</option>
-        </select>
-        {run ? <button disabled={cancel.isPending} onClick={async () => {
-          if (await confirm({ title: '停止回复？', message: '已经保存的记录和已确认的操作将保留。', confirmLabel: '停止回复' }))
-            cancel.mutate(run.id)
-        }}>停止回复</button> : <button className="primary" disabled={!canSend} onClick={submit}><Send size={15}/>发送</button>}
+        <div className="ew-end"/>
+        {!data.model.data?.configured && data.connected && <button onClick={()=>go('settings')}>设置密钥</button>}
+        {!open && <button aria-label="打开健康栏" onClick={toggle}><PanelRightOpen size={17}/>我的健康</button>}
+      </header>
+      {!!due && <button className="ew-due" onClick={()=>go('medication')}><Bell size={15}/>有 {due} 项用药提醒待核对</button>}
+      <div className={'ew-flow'+(empty ? ' welcome':'')}>
+        <div className="care-messages" ref={scroll} aria-live="polite">
+          {!!id && <Load query={detail}/>}
+          {!!id && !care && !empty && <>
+            {tasks.error && <Problem error={tasks.error} retry={tasks.refetch}/>}
+            <TaskPanel task={tasks.data?.find(t=>['active','blocked'].includes(t.status))} run={recent?.status === 'completed' ? undefined : recent}
+              onOpenRun={nav.openRun} recovering={action.isPending}
+              onRecover={run_id=>action.mutate({method:'run.recover',params:{run_id}})}/>
+          </>}
+          {empty && <h1>今天想聊点什么？</h1>}
+          {care ? messages.map((item, index) => <article className={`care-bubble ${item.role}${item.urgent ? ' urgent' : ''}`} key={index}>
+            {item.role === 'assistant' ? <>
+              {item.urgent && <strong role="alert">请优先联系当地急救</strong>}
+              <div className="care-answer"><Reply text={item.content} sources={allowed}/></div>
+              <button className="care-quiet" aria-label="复制回复" title="复制回复" onClick={async e => {
+                const body = e.currentTarget.parentElement!.querySelector<HTMLElement>('.care-answer')!
+                try {
+                  await navigator.clipboard.writeText([body.innerText,...new Set(Array.from(body.querySelectorAll('a'),a=>a.href))].join('\n'))
+                  notify('已复制回复。')
+                } catch { notify('请选中回复文字复制。') }
+              }}><Copy size={14}/></button>
+            </> : item.content}
+          </article>) : raw.map((item,i) => item.content && (item.role === 'user' || item.role === 'assistant' && !item.tool_calls?.length)
+            ? <MessageBubble message={item} key={i}/> : null)}
+          {outgoing?.key === key && messages.length === outgoing.previous && !failure &&
+            <article className="care-bubble user">{outgoing.text}</article>}
+          {!care && live && waiting && <LiveRun live={live}/>}
+          {waiting && !approvals.length && (care || !live) && <p role="status" className="care-muted">正在回复…</p>}
+          {plans.map(plan => <PlanDecision key={plan.id} {...{plan, notify}}/>)}
+          {!care && tasks.data?.filter(t => t.status==='pending').map(task => <GeneralPlan key={task.id} task={task}
+            pending={action.isPending} decide={ok => action.mutate({method:ok?'task.plan_accept':'task.plan_reject',params:{task_id:task.id}})}/>)}
+          {!care && artifacts.data?.map(item=><ArtifactInline key={item.id} artifact={item}/>)}
+          {approvals.map(item=>care ? <ApprovalCard item={item} data={data} key={item.id}/> :
+            <InlineApproval key={item.id} approval={item} pending={action.isPending} decide={(yes,scope)=>approve(item,yes,scope)}/>)}
+          {failure?.key === key && <Problem error={failure.error}/>}
+          <Problem error={action.error}/>
+        </div>
+        <div className="ew-compose-wrap">
+          <div className="care-compose">
+            <textarea ref={input} rows={1} aria-label="消息内容" placeholder="输入消息…" disabled={outgoing?.key === key || (send.isPending && !outgoing)}
+              value={draft.text} onChange={e=>{change({text:e.target.value});setFailure(undefined)}}
+              onKeyDown={e=>{
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); submit() }
+              }}/>
+            <div className="ew-compose-tools">
+              <select value={draft.channel} aria-label="消息去向" title="选择日常或健康对话。两边的历史和工具分开。"
+                onChange={e=>change({channel:e.target.value as Channel})}>
+                <option value="auto">自动 · {med?'本机提醒':names[target]}</option>
+                <option value="general">日常对话</option><option value="care">健康对话</option>
+              </select>
+              {!med && <button className="ew-plan" aria-pressed={draft.plan} onClick={()=>change({plan:!draft.plan})}
+                title="计划模式"><BadgePlus size={15}/>计划模式</button>}
+              <div className="ew-end"/>
+              {run ? <button aria-label="停止回复" disabled={action.isPending} onClick={async()=>{
+                if (await confirm({title:'停止回复？',message:'已保存的记录和操作将保留。',confirmLabel:'停止回复'}))
+                  action.mutate({method:care?'run.cancel':'run.interrupt',params:{run_id:run.id}})
+              }}><Square size={15}/>停止</button> :
+                <button className="primary ew-send" aria-label="发送" title={med?'核对用药提醒':'发送'} disabled={!canSend} onClick={submit}>
+                  {med?<Bell size={17}/>:<ArrowUp size={20}/>}</button>}
+            </div>
+          </div>
+          <small className="ew-hint">{med ? '仅在本机填写，确认后才会保存提醒' :
+            id && target !== channel ? '将新开' + names[target] + '对话，只发送当前这条消息' :
+            target === 'care' ? '健康对话会将相关档案与记录发送给 DeepSeek' :
+            '日常对话可使用文件、终端和搜索等工具'}</small>
         </div>
       </div>
-      <small className="care-privacy">{privacy} 本助手不能代替诊疗或急救。</small>
     </section>
-  </div>
+  </>
 }

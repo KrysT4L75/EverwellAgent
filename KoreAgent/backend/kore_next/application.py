@@ -287,7 +287,7 @@ class Application:
                     "provider": name,
                     "label": labels[name],
                     "model": item.get("model") or (self.settings.model if name == self.settings.provider else ""),
-                    "base_url": item.get("base_url") or (self.settings.base_url if name == self.settings.provider else None),
+                    "base_url": item.get("base_url") or self.settings.provider_url(name) or None,
                     "api_style": item.get(
                         "api_style",
                         "anthropic_messages" if name == "anthropic" else "chat_completions",
@@ -360,7 +360,7 @@ class Application:
         provider = str(config.get("provider") or self.settings.provider)
         saved = await self.db.get_json("model_settings", {})
         provider_config = next((p for p in saved.get("providers", []) if p.get("provider") == provider), {})
-        base_url = str(config.get("base_url") or provider_config.get("base_url") or self.settings.base_url)
+        base_url = str(config.get("base_url") or provider_config.get("base_url") or self.settings.provider_url(provider))
         official_hosts = {
             "openai": {"api.openai.com"},
             "qwen": {"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"},

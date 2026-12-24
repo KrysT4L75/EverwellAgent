@@ -435,9 +435,13 @@ class ModelClient:
         )
 
     def _credentials(self) -> tuple[str, str, str]:
-        api_key = self.config.get("api_key") or self.settings.api_key
-        model = self.config.get("model") or self.settings.model
-        base_url = (self.config.get("base_url") or self.settings.base_url).rstrip("/")
+        provider = self.config.get("provider") or self.settings.provider
+        same = provider == self.settings.provider
+        api_key = self.config.get("api_key") or (self.settings.api_key if same else "")
+        model = self.config.get("model") or (self.settings.model if same else "")
+        base_url = (self.config.get("base_url") or self.settings.provider_url(provider)).rstrip("/")
+        if api_key and not base_url:
+            raise ValueError("请在设置中填写当前模型提供商的服务地址。")
         return api_key, model, base_url
 
     async def _openai_compatible(

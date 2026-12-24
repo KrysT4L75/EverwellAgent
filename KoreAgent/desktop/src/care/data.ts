@@ -1,6 +1,6 @@
 import type { Automation, MemoryItem, Task } from '../types'
 
-export type Page = 'today' | 'records' | 'plans' | 'chat' | 'guides' | 'profile' | 'settings'
+export type Page = 'today' | 'records' | 'plans' | 'medication' | 'guides' | 'profile' | 'settings'
 export type Profile = { conditions: string[], goals: string[], timezone: string, notes: string }
 export type ModelConfig = { configured: boolean, model: string, provider: string, base_url: string }
 export type Candidate = MemoryItem & {
@@ -60,10 +60,14 @@ export type HealthSummary = {
   missing_days: string[], record_count: number, records: Reading[], groups: Group[]
 }
 
-export function readingText(item: Reading) {
+export function readingValue(item: Reading) {
   const value = item.metric === 'blood_pressure' ? `${item.systolic} / ${item.diastolic}` : item.value
+  return `${value} ${item.unit}`
+}
+
+export function readingText(item: Reading) {
   const pulse = item.metric === 'blood_pressure' && item.heart_rate != null ? ` · 心率 ${item.heart_rate} bpm` : ''
-  return `${value} ${item.unit}${pulse}`
+  return readingValue(item) + pulse
 }
 
 export function formatNumber(value?: number | null) {

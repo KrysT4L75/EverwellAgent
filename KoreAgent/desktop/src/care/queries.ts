@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { rpc } from '../rpc'
+import { careRpc as rpc } from '../rpc'
 import type { Approval, Run } from '../types'
 import type { HealthSummary, Metric, ModelConfig, Plan, Preferences, Profile, Review } from './data'
 import { localStamp } from './data'

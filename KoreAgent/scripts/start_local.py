@@ -7,6 +7,7 @@ import os
 import socket
 import sys
 import webbrowser
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,7 @@ HOST = "127.0.0.1"
 async def serve(args) -> None:
     import uvicorn
     from kore_next.application import Application
+    from kore_next.care import BASE_URL, MODEL
     from kore_next.care_knowledge import list_sources
     from kore_next.config import Settings
     from kore_next.server import create_app
@@ -24,7 +26,6 @@ async def serve(args) -> None:
     if not (web / "index.html").is_file():
         raise SystemExit("缺少本地界面。请完整解压本机版，或先在 desktop 目录运行 npm run build。")
     if args.check:
-        from kore_next.care import MODEL
         from kore_next.care_knowledge import guideline_search
 
         for skill in ("chronic-care", "visit-review"):
@@ -44,12 +45,15 @@ async def serve(args) -> None:
         port = sock.getsockname()[1]
         url = f"http://{HOST}:{port}"
         settings = Settings(host=HOST, port=port, allowed_origins=(url, f"http://localhost:{port}"), web_dir=web)
+        # Read the existing backend .env before choosing defaults for a fresh install.
+        if not any(os.getenv("KORENEXT_" + key) for key in ("PROVIDER", "BASE_URL", "API_KEY", "MODEL", "OPENAI_API_KEY")):
+            settings = replace(settings, provider="deepseek", model=MODEL, base_url=BASE_URL)
         server = uvicorn.Server(uvicorn.Config(create_app(Application(settings)), host=HOST, port=port, access_log=False))
         task = asyncio.create_task(server.serve(sockets=[sock]))
         while not server.started and not task.done():
             await asyncio.sleep(0.05)
         if server.started:
-            print(f"\n慢病管理已启动　{url}\n请保持本机服务运行。在此窗口按 Control + C 可退出。\n", flush=True)
+            print(f"\nEverwellAgent 已启动　{url}\n请保持本机服务运行。在此窗口按 Control + C 可退出。\n", flush=True)
             if not args.no_browser:
                 await asyncio.to_thread(webbrowser.open, url)
         await task
@@ -58,6 +62,7 @@ async def serve(args) -> None:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="仅检查软件和资料，不打开档案")
+    parser.add_argument("--computer", action="store_true", help="启动原版 macOS 电脑辅助程序，仍需系统权限与操作审批")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()
@@ -68,6 +73,8 @@ def main():
     os.environ.setdefault("KORENEXT_DATA_DIR", str(data))
     os.environ.setdefault("KORENEXT_WORKSPACE_DIR", str(data / "workspace"))
     os.environ.setdefault("KORENEXT_USER_SKILLS_DIR", str(data / "skills"))
+    if args.computer:
+        os.environ["KORENEXT_COMPUTER_ENABLED"] = "true"
     sys.path.insert(0, str(ROOT / "backend"))
     try:
         asyncio.run(serve(args))

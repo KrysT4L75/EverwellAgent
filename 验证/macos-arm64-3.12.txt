@@ -1,4 +1,4 @@
-# Native dependencies in the v0.1.0 portable build on CPython 3.12.16 arm64.
+# Native dependencies in the v0.1.0 and v0.1.1 portable builds on CPython 3.12.16 arm64.
 aiosqlite==0.22.1
 annotated-doc==0.0.7
 annotated-types==0.8.0

@@ -1,6 +1,6 @@
 # KoreAgent
 
-> 本目录保留 KoreAgent 框架与通用助手的开发说明。EverwellAgent v0.1.0 默认进入慢病管理区。首次安装、工作区区分和验收请先看[项目首页](../README.md)。
+> 本目录保留 KoreAgent 框架与通用助手的开发说明。EverwellAgent 启动后进入聊天界面。健康管理在右栏，原有工具在左下角。安装与使用见[项目首页](../README.md)。
 
 一套从零实现的长任务本地 AI Agent Harness。它提供 Electron 桌面工作区、Python Host、JSON-RPC 通信、长期运行管理、审批、自动化、交付物、记忆、扩展能力。
 

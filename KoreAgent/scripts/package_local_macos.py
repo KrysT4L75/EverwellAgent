@@ -6,6 +6,7 @@ import json
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import zipfile
@@ -72,7 +73,9 @@ def runtime(out: Path) -> None:
 
 def web_assets(desktop: Path, out: Path) -> None:
     dist = desktop / "dist"
-    if not (dist / "index.html").is_file() or not list((dist / "assets").glob("CareApp-*.js")):
+    if not (dist / "index.html").is_file() or not any(
+        b"medication.list" in path.read_bytes() for path in (dist / "assets").glob("*.js")
+    ):
         raise ValueError("先在 desktop 目录构建慢病管理界面")
     for file in dist.rglob("*"):
         if file.is_file() and file.suffix in (".html", ".js", ".css", ".svg", ".woff2"):
@@ -91,6 +94,7 @@ def web_assets(desktop: Path, out: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--desktop", type=Path, default=ROOT / "desktop")
+    parser.add_argument("--helper", type=Path, default=ROOT / "native/macos-computer-helper/.build/release/koreagent-next-computer-helper")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     package = ROOT / "backend/kore_next"
@@ -106,6 +110,14 @@ def main() -> None:
             copy(file, out / file.relative_to(ROOT))
         for src, name in [("验证/医学资料来源.md", "医学资料来源.md"), ("慢病管理使用说明.md", "使用说明.md")]:
             copy(ROOT.parent / src, out / name)
+        if not args.helper.is_file() or not args.helper.stat().st_mode & 0o111:
+            raise ValueError("请先构建原版 macOS 电脑辅助程序，或用 --helper 指定其路径")
+        helper = out / "native/macos-computer-helper/.build/release/koreagent-next-computer-helper"
+        copy(args.helper, helper)
+        # Strip the linker's local object paths from the packaged copy, then restore the arm64 ad-hoc signature.
+        subprocess.run(["/usr/bin/strip", "-S", str(helper)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(helper)], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", str(helper)], check=True)
         web_assets(args.desktop, out)
         runtime(out / "runtime")
         home = str(Path.home()).encode()

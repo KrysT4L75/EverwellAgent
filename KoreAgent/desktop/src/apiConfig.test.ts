@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { endpointFor, httpBaseUrl, workspaceFor, workspaceUrl } from './apiConfig'
+import { endpointFor, httpBaseUrl, initialChannel } from './apiConfig'
 
 describe('HTTP endpoint configuration', () => {
   it('derives HTTP and HTTPS origins from RPC URLs', () => {
@@ -9,14 +9,12 @@ describe('HTTP endpoint configuration', () => {
   })
 })
 
-describe('isolated workspace startup', () => {
-  it('defaults to care and keeps Electron desktop approvals in the general workspace', () => {
-    expect(workspaceFor({ search: '', hash: '' })).toBe('care')
-    expect(workspaceFor({ search: '?workspace=other', hash: '' })).toBe('care')
-    expect(workspaceFor({ search: '?workspace=general', hash: '' })).toBe('general')
-    expect(workspaceFor({ search: '?workspace=care', hash: '#approval' })).toBe('general')
+describe('independent chat channels', () => {
+  it('supports old bookmarks and automatic chat on the homepage', () => {
+    expect(initialChannel('?workspace=general')).toBe('general')
+    expect(initialChannel('?workspace=care')).toBe('care')
+    expect(initialChannel('')).toBe('auto')
   })
-
   it('routes each workspace to a stable socket path including on prefixed deployments', () => {
     expect(endpointFor('ws://127.0.0.1:8765/rpc', 'care')).toBe('ws://127.0.0.1:8765/rpc/care')
     expect(endpointFor('wss://agent.test/base/rpc/?v=1', 'care')).toBe('wss://agent.test/base/rpc/care?v=1')
@@ -24,9 +22,4 @@ describe('isolated workspace startup', () => {
     expect(endpointFor('wss://agent.test/base/rpc/care', 'general')).toBe('wss://agent.test/base/rpc')
   })
 
-  it('reloads with only a workspace selector, including from a packaged file URL', () => {
-    const general = workspaceUrl('file:///app/index.html?thread=private#test', 'general')
-    expect(general).toBe('file:///app/index.html?workspace=general')
-    expect(workspaceUrl(general, 'care')).toBe('file:///app/index.html')
-  })
 })

@@ -57,6 +57,12 @@ class Settings:
     run_finalization_model_calls: int = int(os.getenv("KORENEXT_RUN_FINALIZATION_MODEL_CALLS", "20"))
     run_hard_model_calls: int = int(os.getenv("KORENEXT_RUN_HARD_MODEL_CALLS", "24"))
 
+    def provider_url(self, provider: str) -> str:
+        """A previous provider's key must not be sent to the launcher's new default endpoint."""
+        if provider == self.provider:
+            return self.base_url
+        return {"openai": "https://api.openai.com/v1", "deepseek": "https://api.deepseek.com"}.get(provider, "")
+
     @property
     def database(self) -> Path:
         return self.data_dir / "koreagent-next.db"

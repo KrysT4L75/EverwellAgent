@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { CalendarDays, ChevronDown, Copy, FileText, Pencil, Printer, Undo2 } from 'lucide-react'
-import { rpc } from '../rpc'
+import { careRpc as rpc } from '../rpc'
 import { useConfirmAction } from '../ConfirmDialog'
 import { Dialog, Load, Problem } from './Common'
 import {

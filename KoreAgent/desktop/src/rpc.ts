@@ -1,4 +1,4 @@
-import { rpcUrl } from './apiConfig'
+import { rpcUrl, type Workspace } from './apiConfig'
 
 export type NotificationHandler = (params: any) => void
 
@@ -7,6 +7,7 @@ export class RpcError extends Error {
 }
 
 class RpcClient {
+  constructor(private readonly target: Workspace) {}
   // 一个 WebSocket 同时承载请求响应和 Host 主动推送；pending 用请求 ID 关联结果。
   private socket: WebSocket | null = null
   private sequence = 0
@@ -19,7 +20,7 @@ class RpcClient {
   connect() {
     if (this.socket && this.socket.readyState <= WebSocket.OPEN) return
     this.status = 'connecting'; this.onStatus?.(this.status)
-    this.socket = new WebSocket(rpcUrl())
+    this.socket = new WebSocket(rpcUrl(this.target))
     this.socket.onopen = () => { this.status = 'connected'; this.onStatus?.(this.status) }
     this.socket.onmessage = event => {
       let msg:any
@@ -62,5 +63,7 @@ class RpcClient {
   }
 }
 
-export const rpc = new RpcClient()
+// The two channels never share call IDs, handlers or subscriptions.
+export const rpc = new RpcClient('general')
+export const careRpc = new RpcClient('care')
 

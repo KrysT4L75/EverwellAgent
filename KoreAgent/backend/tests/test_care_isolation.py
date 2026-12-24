@@ -99,6 +99,9 @@ def test_rpc_capabilities_and_skill_directories_are_disjoint(isolated):
         assert app.state.application.permission_rules.signing_key is not None
         assert general.call("system.info")["model"] == isolated.model
         for method in (
+            "medication.list",
+            "medication.add",
+            "medication.change",
             "health.log",
             "health.summary",
             "health.correct",
@@ -133,6 +136,40 @@ def test_rpc_capabilities_and_skill_directories_are_disjoint(isolated):
             assert Path(item["location"]).is_relative_to(host.settings.data_dir)
         assert host._instructions and "Synthetic ordinary workspace marker" not in host._instructions
         assert client.portal.call(app.state.application.db.fetchone, "SELECT name FROM sqlite_master WHERE name='health_records'") is None
+
+
+def test_general_tools_still_available_with_optional_macos_helper(isolated):
+    general = Application(replace(isolated, computer_enabled=True))
+    tools = general.executor_type(general.settings, None, None, None, general.mcp_manager, general.computer)
+    # Only exercise the tool catalog. Do not launch a helper or request OS permissions.
+    with patch("kore_next.computer.sys.platform", "darwin"):
+        tools.activate_tools("computer_observe computer_click", "normal")
+        names = {item["function"]["name"] for group in tools.tool_definitions("normal") for item in group}
+        assert names >= {"read_file", "write_file", "list_files", "web_search", "shell", "computer_observe", "computer_click"}
+        assert not CareApplication(general).computer.tool_definitions()
+
+
+def test_medication_checkin_survives_restart_without_a_conversation(isolated):
+    with TestClient(create_app(Application(isolated))) as client, client.websocket_connect("/rpc/care") as ws:
+        care = Rpc(ws)
+        today = care.call("medication.list")["today"]
+        reminder = care.call("medication.add", {"label": "测试记录", "clock": "10:00", "first_day": today, "repeat": "daily"})
+        care.call("medication.change", {"action": "skipped", "day": today, "id": reminder["id"]})
+    app = create_app(Application(isolated))
+    with TestClient(app) as client, client.websocket_connect("/rpc/care") as ws:
+        assert Rpc(ws).call("medication.list")["history"][0]["result"] == "skipped"
+        assert client.portal.call(app.state.care.db.fetchone, "SELECT 1 FROM conversations") is None
+        assert client.portal.call(app.state.application.db.fetchone, "SELECT 1 FROM sqlite_master WHERE name='care_medication'") is None
+
+
+def test_switching_default_provider_keeps_credentials_separate(isolated):
+    default = replace(isolated, provider="deepseek", model=MODEL, base_url=BASE_URL)
+    saved = {"provider": "openai", "model": "old-model", "base_url": None}
+    assert ModelClient(default, saved)._credentials() == ("", "old-model", "https://api.openai.com/v1")
+    client = ModelClient(default, {**saved, "api_key": "previous"})
+    assert client._credentials() == ("previous", "old-model", "https://api.openai.com/v1")
+    with pytest.raises(ValueError, match="服务地址"):
+        ModelClient(default, {"provider": "qwen", "api_key": "another"})._credentials()
 
 
 def test_default_checkout_keeps_patient_data_outside_project_and_respects_disabled_skill(isolated, tmp_path, monkeypatch):

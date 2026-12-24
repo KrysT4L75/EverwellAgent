@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ExternalLink, Search } from 'lucide-react'
-import { rpc } from '../rpc'
+import { careRpc as rpc } from '../rpc'
 import { Load } from './Common'
 import type { Guide } from './data'
 

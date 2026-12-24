@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, ShieldCheck } from 'lucide-react'
-import { rpc } from '../rpc'
+import { careRpc as rpc } from '../rpc'
 import type { Run } from '../types'
 import { useConfirmAction } from '../ConfirmDialog'
 import { Load, privacy, Problem } from './Common'
@@ -52,7 +52,7 @@ function ProfileForm({ current, notify, go, dirty }: {
             onChange={e => setSelected(e.target.checked ? [...selected, item] : selected.filter(value => value !== item))}/>
             {item}</label>)}</div>
         <label>其他关注情况（选填，每行一项）<textarea value={others} rows={2} onChange={e => setOthers(e.target.value)}/></label>
-        <label>近期目标（选填，每行一项）<textarea value={goals} rows={3} placeholder="例如，坚持记录一周饮食"
+        <label>管理目标与日常安排（每行一项）<textarea value={goals} rows={3} placeholder="例如，坚持记录一周饮食"
           onChange={e => setGoals(e.target.value)}/></label>
         <label>补充说明（选填）<textarea value={notes} maxLength={1500} rows={2} onChange={e => setNotes(e.target.value)}/></label>
         <label>记录与统计时区<input required value={timezone} list="care-timezones"
