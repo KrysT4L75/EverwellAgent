@@ -33,7 +33,7 @@ export function EntryDialog({ entry, timezone, close, notify, connected }: {
       return rpc.call<{ record: Reading, duplicate: boolean }>(original ? 'health.correct' : 'health.log', payload)
     },
     onSuccess: result => {
-      void invalidate('summary')
+      void invalidate('summary','plans')
       close()
       notify(result.duplicate ? '已有这笔记录，没有重复保存。' : (original ? '已更正' : '已记录') +
         ` · ${metricLabel(result.record.metric)} ${readingText(result.record)}`)
@@ -143,7 +143,7 @@ export function ReadingList({ records, timezone, edit, notify, compact = false }
   const undo = useMutation({
     mutationFn: (id: string) => rpc.call('health.void', { record_id: id }),
     onSuccess: () => {
-      void invalidate('summary')
+      void invalidate('summary','plans')
       notify('已撤销这笔记录，统计已更新。')
     },
   })

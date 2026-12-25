@@ -33,7 +33,7 @@ _NEGATIVE_REVIEW = re.compile(r"(?:暂不|先不|不要|不用|无需|不必|不
 _NUM = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
 
 
-_FAMILY = re.compile(r"(?:妈妈?|爸爸?|父亲|母亲|先生|老婆|丈夫|妻子|爷爷|奶奶|儿子|女儿|朋友|同事|爱人|家人)(?:今天|昨天|刚才|早上|在家|的|测|量)")
+_FAMILY = re.compile(r"(?:妈妈?|爸爸?|父亲|母亲|先生|老婆|丈夫|妻子|爷爷|奶奶|儿子|女儿|朋友|同事|爱人|家人)(?:今天|昨天|刚|早上|在家|的|测|量)")
 _RECORD_ONLY = re.compile(r"记(?:录|下|入|一下)|打卡|保存|录入|建档|登记|计划|安排复盘|更正|补记|改到")
 _EXPLAIN = re.compile(r"指南|资料|知识|正常吗|代表什么|根据|依据|解释|禁忌|风险|怎么吃|怎么测|需要注意|建议|怎么安排|是否合适")
 
@@ -111,10 +111,18 @@ def complete_reading(prompt: str) -> bool:
     return "血糖" not in prompt or bool(re.search(r"空腹|餐后|饭后|随机", prompt))
 
 
-def missing_action(run: dict, answer: str, successes: set[str]) -> str | None:
+def missing_action(run: dict, answer: str, successes: set[str], *, intent: str = "") -> str | None:
     prompt = run["user_message"]
     if run.get("source") == "automation":
         return None if "task_get" in successes else "task_get"
+    if intent == "medical" or _MEDS.search(prompt):
+        return None if "guideline_search" in successes else "guideline_search"
+    if intent in {"help", "hold"}:
+        return None
+    if intent == "read":
+        if VISIT.search(prompt):
+            return None if "health_summary" in successes else "health_summary"
+        return None if successes & {"task_get", "health_summary", "medication_status", "automation_list"} else "查询本机记录"
     if "task_create" in successes:
         return None
     if _EXPLORE.search(prompt) and "计划" in prompt and not clinical_question(prompt):
@@ -141,6 +149,10 @@ def missing_action(run: dict, answer: str, successes: set[str]) -> str | None:
     if "task_update" not in successes and re.search(r"(?:明确跳过|跳过(?:今[天日]|这[一项]|本次))", prompt):
         if not re.search(r"(?:不要|别|取消|并非|没|不想|不算|不是).{0,5}跳过|如果|能否|可以|[?？]", prompt):
             return "task_update"
+    # A verified past event ("already saved") is not evidence of a new write.
+    # Preserve the check for an explicit new action when a client skips classification.
+    if successes.intersection({"medication_status", "task_get", "health_summary"}) and not _WRITE.search(prompt):
+        return None
     if not _CLAIM.search(answer):
         return None
     if re.search(r"记住|长期偏好", prompt):

@@ -3,11 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { Message } from '../types'
 import { Reply, visibleMessages } from './Chat'
 import { DailyTrend, visitParams } from './Records'
-import { reviewState, stepState } from './Plans'
+import { checkinPrompt, reviewState, stepState } from './Plans'
 import { sourceUrl } from './Guides'
 import {
   canApprove, checkKeys, draftFor, localStamp, metricKeys, metrics, readingPayload, readingText,
-  type Candidate, type Group, type Reading,
+  type Candidate, type Group, type Plan, type Reading,
 } from './data'
 
 const day = '2026-12-24'
@@ -148,5 +148,24 @@ describe('care message privacy', () => {
     expect(html).not.toContain('<img')
     for (const raw of ['file:///private', 'javascript:alert(1)', 'https://demo@invalid.test', 'invalid'])
       expect(sourceUrl(raw)).toBeNull()
+  })
+})
+
+describe('sidebar review prompts', () => {
+  const plan = (statuses: string[]) => ({
+    id:'one', status:'active', owner_conversation_id:'thread', title:'早晨测量',
+    steps:statuses.map((status,i) => ({ status, title: '2026-12-' + (23+i) + ' 早晨测量' })),
+  } as Plan)
+  it('ignores future steps, empty plans, explicit skips and pending acceptance', () => {
+    expect(checkinPrompt([plan([]), plan(['skipped','pending','pending']),
+      {...plan(['pending']), status:'pending'}],day)).toBeUndefined()
+  })
+  it('distinguishes unanswered steps from the end of a plan and returns to its owner', () => {
+    const overdue = checkinPrompt([plan(['pending','pending','pending'])],day)
+    expect(overdue?.label).toContain('1 项还没登记')
+    const review = checkinPrompt([plan(['pending','completed'])],day)
+    expect(review?.label).toContain('完成 1 / 2')
+    expect(review?.prompt).toContain('只读不写')
+    expect(review?.conversation).toBe('thread')
   })
 })

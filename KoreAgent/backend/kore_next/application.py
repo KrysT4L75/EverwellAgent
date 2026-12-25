@@ -1026,7 +1026,7 @@ class Application:
                             pass
                     tool_message = {
                         "role": "tool",
-                        "content": output or error,
+                        "content": output or error or "[]",
                         "name": call["name"],
                         "tool_call_id": call["id"],
                     }
@@ -1173,7 +1173,9 @@ class Application:
         common = (
             "You are KoreAgent Next, a reliable local AI agent. Work toward the user's actual result, use tools when useful, "
             "keep durable task state current, publish deliverables, and never claim an action succeeded without evidence. "
-            "Use tool_catalog to discover and activate optional capabilities before calling them."
+            "Use tool_catalog to discover and activate optional capabilities before calling them. "
+            "For ordinary conversation, rewriting or drafting, answer directly. Do not inspect the workspace or "
+            "use tools unless needed. Keep the requested length and never invent missing facts."
         )
         if mode == "plan":
             return common + (

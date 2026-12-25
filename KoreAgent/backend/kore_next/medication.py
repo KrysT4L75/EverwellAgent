@@ -58,6 +58,28 @@ class Medication:
         return {"today": today, "clock": local.strftime("%H:%M"), "timezone": self.timezone(),
                 "items": [dict(r) for r in items], "history": [dict(r) for r in history]}
 
+    async def status(self, params: dict) -> dict:
+        """Read a single local day, including check-ins on subsequently removed reminders."""
+        now_local = self.local()
+        day = _date(params["day"]) if params.get("day") else now_local.date()
+        rows = await self.db.fetchall(
+            """SELECT r.label,r.clock,d.result,d.marked_at FROM care_medication r
+               LEFT JOIN care_medication_day d ON r.id=d.reminder_id AND d.day=?
+               WHERE d.result IS NOT NULL OR (r.state='active' AND r.first_day<=? AND
+                     (r.repeat='daily' OR r.first_day=?)) ORDER BY r.clock,r.label""",
+            (day.isoformat(),) * 3,
+        )
+        entries = []
+        for row in rows:
+            marked = row["marked_at"]
+            entries.append({
+                "label": row["label"], "clock": row["clock"],
+                "status": {"taken": "已登记为已服", "skipped": "已登记为跳过", None: "未登记"}[row["result"]],
+                "marked_at": datetime.fromisoformat(marked).astimezone(now_local.tzinfo).isoformat(timespec="minutes") if marked else None,
+            })
+        return {"day": day.isoformat(), "timezone": self.timezone(), "entries": entries,
+                "scope": "已有打卡和当前启用的提醒。不能推断是否实际服用，也不能推断历史暂停时段。"}
+
     async def add(self, params: dict) -> dict:
         label, clock = params.get("label"), params.get("clock")
         first = _date(params.get("first_day"))

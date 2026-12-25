@@ -112,3 +112,20 @@ def test_tool_catalog_exposes_optional_tools_only_after_activation(tmp_path: Pat
     assert "memory_read" not in normal
     assert "memory_read" in tool.activate_tools("memory", "normal")["activated"]
     assert "memory_read" in {item["function"]["name"] for group in tool.tool_definitions("normal") for item in group}
+
+
+async def test_streaming_error_reports_original_provider_status(monkeypatch):
+    from kore_next.agent import ModelClient
+
+    class ProviderError(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'{"error":"invalid input"}'
+
+    def handler(request):
+        return httpx.Response(422, stream=ProviderError())
+
+    original = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    client = ModelClient(Settings(provider="deepseek", api_key="simulated", base_url="https://example.invalid"))
+    with pytest.raises(RuntimeError, match="HTTP 422.*invalid input"):
+        await client.complete([{"role": "user", "content":"拟一封邮件"}], on_text_delta=lambda *_: None)

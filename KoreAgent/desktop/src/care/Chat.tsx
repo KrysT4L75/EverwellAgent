@@ -210,11 +210,14 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
     const next: Thread = { channel:'care',id:request.conversation || '' }
     const k = keyOf(next)
     select(next)
-    if (request.prompt) setDrafts(prev => {
-      const existing = prev[k]?.text || ''
-      const text = existing.includes(request.prompt!) ? existing : [existing,request.prompt].filter(Boolean).join('\n')
-      return {...prev, [k]: { text, plan: !!request.plan, channel:'auto' }}
-    })
+    if (request.prompt) {
+      if (drafts[k]?.text.trim() && drafts[k].text !== request.prompt) {
+        notify('这段对话还有草稿，请先处理草稿，再选择要聊的内容。')
+      } else {
+        const text = request.prompt
+        setDrafts(prev => ({...prev, [k]: { text, plan: !!request.plan, channel:'auto' }}))
+      }
+    }
     input.current?.focus()
   }, [request])
   useEffect(() => {
@@ -250,23 +253,33 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const send = useMutation({
     mutationFn: async () => {
       const text = draft.text.trim()
-      const client = urls[target]
-      const newThread = !id || target !== channel
+      let nextChannel = target
       let destinationKey = key
       let selectedId = id
       setFailure(undefined)
       try {
+        let ticket: string | undefined
+        if (draft.channel !== 'general' && data.connected && data.model.data?.configured) {
+          const route = await careRpc.call<{channel?: Workspace, ticket?: string}>('care.route', {
+            content: text, current: id ? channel : undefined, care_only: draft.channel === 'care',
+            has_plan: data.plans.data?.some(p => p.status === 'active') || false,
+          })
+          nextChannel = route.channel || target
+          ticket = route.ticket
+        }
+        const client = urls[nextChannel]
+        const newThread = !id || nextChannel !== channel
         if (newThread) {
           const created = await client.call<{conversation: Conversation}>('conversation.create')
-          const next = { channel:target, id:created.conversation.id }
+          const next = { channel:nextChannel, id:created.conversation.id }
           destinationKey = keyOf(next)
           selectedId = next.id
           select(next)
-          void cache.invalidateQueries({queryKey:target === 'care' ? ['care','conversations'] : ['conversations']})
+          void cache.invalidateQueries({queryKey:nextChannel === 'care' ? ['care','conversations'] : ['conversations']})
         }
         setOutgoing({key:destinationKey,text,previous:newThread ? 0 : messages.length})
         setDrafts(prev => ({...prev,[key]:emptyDraft,[destinationKey]:{...emptyDraft,channel:draft.channel}}))
-        await client.call('conversation.send',{conversation_id:selectedId,content:text,mode:draft.plan ? 'plan':'normal'})
+        await client.call('conversation.send',{conversation_id:selectedId,content:text,mode:draft.plan ? 'plan':'normal',ticket})
       } catch (error) {
         if (error instanceof RpcError && /cancelled|interrupted/i.test(error.message)) notify('已停止回复。')
         else {
@@ -398,7 +411,7 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
             <div className="ew-compose-tools">
               <select value={draft.channel} aria-label="消息去向" title="选择日常或健康对话。两边的历史和工具分开。"
                 onChange={e=>change({channel:e.target.value as Channel})}>
-                <option value="auto">自动 · {med?'本机提醒':names[target]}</option>
+                <option value="auto">{med ? '本机提醒' : '自动分流'}</option>
                 <option value="general">日常对话</option><option value="care">健康对话</option>
               </select>
               {!med && <button className="ew-plan" aria-pressed={draft.plan} onClick={()=>change({plan:!draft.plan})}
@@ -413,6 +426,8 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
             </div>
           </div>
           <small className="ew-hint">{med ? '仅在本机填写，确认后才会保存提醒' :
+            send.isPending && !outgoing ? '正在判断对话类型…' :
+            draft.channel === 'auto' && data.model.data?.configured ? '自动模式由模型判断话题，切换时只带上这条消息' :
             id && target !== channel ? '将新开' + names[target] + '对话，只发送当前这条消息' :
             target === 'care' ? '健康对话会将相关档案与记录发送给 DeepSeek' :
             '日常对话可使用文件、终端和搜索等工具'}</small>

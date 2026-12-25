@@ -29,7 +29,9 @@ async def app(monkeypatch, tmp_path):
         computer_enabled=False, memory_embedding_model="", memory_embedding_api_key="", web_dir=None,
         provider="deepseek", model=MODEL, base_url=BASE_URL, api_key="", max_steps=8,
     )
-    host = CareApplication(Application(config))
+    general = Application(config)
+    await general.db.initialize()
+    host = CareApplication(general)
     await host.start()
     host.cid = (await host.conversation_create({}))["conversation"]["id"]
     host.today = date.fromisoformat((await host.calendar({}))["today"])
@@ -43,7 +45,7 @@ def tool(tool_name, **arguments):
     return {"name": tool_name, "arguments": arguments, "id": uid()}
 
 
-async def turn(app, prompt, *outputs, mode="normal", allow=True):
+async def turn(app, prompt, *outputs, mode="normal", allow=True, ticket=None):
     pending, approvals, inputs = list(outputs), [], []
 
     async def complete(client, messages, extra_tools, base_tools, **kwargs):
@@ -60,7 +62,7 @@ async def turn(app, prompt, *outputs, mode="normal", allow=True):
             await respond({"approval_id": payload["id"]})
 
     with patch.object(ModelClient, "complete", complete), patch.object(app, "broadcast", events):
-        result = await app.conversation_send({"conversation_id": app.cid, "content": prompt, "mode": mode})
+        result = await app.conversation_send({"conversation_id": app.cid, "content": prompt, "mode": mode, "ticket": ticket})
     assert not pending
     return result["content"], approvals, inputs
 
@@ -389,3 +391,97 @@ async def test_todays_glucose_does_not_require_confirming_the_day_again(app):
         tool("health_log", metric="glucose", context="fasting", measured_at=str(app.today), value=5.8, unit="mmol/L"), "ok",
     )
     assert "health_log" in inputs[1][-1]["content"] and "5.8" in answer and len(approvals) == 1
+
+
+async def classify(app, prompt, choice, **options):
+    response = ModelReply(choice, None, [], {})
+    with patch.object(ModelClient, "complete", AsyncMock(return_value=response)) as judge:
+        route = await app.route({"content": prompt, **options})
+        messages, external, builtin = judge.call_args.args
+        assert not external and not builtin
+        assert len(messages) == 2 and messages[-1]["content"] == prompt and "私密档案" not in str(messages)
+        return route
+
+
+async def test_draft_routes_before_loading_profile_and_history(app):
+    app.profile["notes"] = "私密档案"
+    other = await classify(app, "聊点别的吧，帮我起名字", "general", current="care")
+    assert other == {"channel": "general"}
+    assert await classify(app, "再简短点", "follow", current="general") == other
+    assert await classify(app, "未识别", "bad-output") == {}
+    route = await classify(app, "我的计划", "read")
+    assert app.router.take(route["ticket"], "另外一句话") == ""
+    assert app.router.take(route["ticket"], "我的计划") == ""
+    assert await app.route({"content": "我现在胸口剧痛，喘不上气"}) == {"channel": "care"}
+    assert await app.route({"content": "我妈刚在家测了血压146/92，帮她也记一下"}) == {"channel": "care"}
+    await app.router.general.db.set_json("model_settings", {"default_provider": "openai"})
+    assert await app.route({"content": "日常草稿不应转发给另一服务"}) == {}
+
+
+async def test_query_does_not_turn_historical_completion_into_a_save(app):
+    tid = await prepare_plan(app)
+    await app.plans.checkin({"task_id": tid, "step_id": "d1", "status": "completed"})
+    prompt = "看看我的血压计划，昨天我完成了吗？"
+    route = await classify(app, prompt, "read", has_plan=True)
+    answer, approvals, _ = await turn(app, prompt, tool("task_get", task_id=tid), "昨天的血压记录已完成。", ticket=route["ticket"])
+    assert answer == "昨天的血压记录已完成。" and not approvals
+    assert not (await app.summary({}))["record_count"]
+    assert not app.router.pending
+
+
+async def test_hold_and_help_are_not_new_health_entries(app):
+    tid = await prepare_plan(app)
+    for choice, prompt, reply in [
+        ("hold", "我忘记测血压，先空着。", "先留空。"),
+        ("help", "我有高血压，这个软件怎么用？", "报一次读数就能开始。"),
+    ]:
+        route = await classify(app, prompt, choice)
+        answer, approvals, _ = await turn(app, prompt, reply, ticket=route["ticket"])
+        assert answer == reply and not approvals
+    assert (await app.task_service.get(tid))["steps"][1]["status"] == "pending"
+
+
+async def test_read_only_medication_and_local_approval(app):
+    prompt = "查查我的吃药登记，今天登记了吗？"
+    rid = (await app.medication.add({"clock":"08:00", "label":"早班", "repeat":"daily", "first_day":str(app.today)}))["id"]
+    await app.medication.change({"day":str(app.today), "id":rid, "action":"taken"})
+    route = await classify(app, prompt, "read")
+    answer, approvals, history = await turn(app, prompt, tool("medication_status"), "今天登记为已服。", ticket=route["ticket"])
+    assert "登记为已服" in history[-1][-1]["content"] and answer == "今天登记为已服。" and not approvals
+    assert len((await app.medication.list({}))["history"]) == 1
+
+
+async def test_record_link_follows_edit_then_void_and_detaches_on_user_note(app):
+    tid = await prepare_plan(app)
+    r = (await app.log({"metric": "blood_pressure", "unit": "mmHg", "systolic":132, "diastolic":83,
+                        "measured_at":str(app.today), "context":"home"}))["record"]
+    await app.plans.update({"task_id":tid, "steps":[{"id":"d2","status":"completed","result":"132/83"}]}, readings=[r])
+    new = (await app.correct({"record_id":r["id"], "systolic":128}))["record"]
+    task = (await app.task_get({"task_id":tid}))["task"]
+    assert "128/83" in task["steps"][1]["result"] and "132/83" not in str(task["steps"])
+    assert "128/83" in await app.task_service.active_context(app.cid)
+    await app.void({"record_id":new["id"]})
+    assert "已撤销" in (await app.task_service.list())[0]["steps"][1]["result"]
+    await app.plans.checkin({"task_id":tid,"step_id":"d2","status":"completed","result":"手写备注"})
+    assert (await app.task_service.get(tid))["steps"][1]["result"] == "手写备注"
+
+
+async def test_missing_days_in_plan_review_do_not_replace_advice_with_measurement_table(app):
+    tid = await prepare_plan(app)
+    prompt = "回顾我的饮食计划，列出没有记录的日期，给一个建议。"
+    route = await classify(app, prompt, "read", has_plan=True)
+    response = "昨天的计划未登记。下次可以把本子放在餐桌上。"
+    answer, approvals, _ = await turn(
+        app, prompt, tool("task_get", task_id=tid), tool("health_summary", days=7), response, ticket=route["ticket"],
+    )
+    assert answer == response and not approvals
+
+
+async def test_combined_log_and_checkin_shows_one_reading(app):
+    tid = await prepare_plan(app)
+    reading = tool("health_log", metric="weight", unit="kg", value=68.2, measured_at=str(app.today))
+    checkin = tool("task_update", task_id=tid, steps=[{"id":"d2", "status":"completed", "result":"体重68.2 kg"}])
+    reply, approvals, _ = await turn(
+        app, "我今天的体重68.2 kg，帮我记录并同时打卡。", reading, tool("task_get", task_id=tid), checkin, "完成",
+    )
+    assert len(approvals) == 1 and reply.count("68.2") == 1 and "已完成" in reply

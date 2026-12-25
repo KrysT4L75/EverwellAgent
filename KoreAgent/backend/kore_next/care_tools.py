@@ -18,6 +18,7 @@ from .care_checks import (
 )
 from .care_plans import weekday
 from .care_reports import FIGURES_ONLY, REVIEW, STATES, VISIT, figures, progress, reading, requested_measures, summary_scope, visit_sheet
+from .care_route import READ_ONLY, intent
 from .health import HEALTH_SCHEMAS
 from .util import dumps
 
@@ -39,6 +40,7 @@ _TOOLS = [
     _definition("get_current_time", "按用户时区查看现在、今天日期和星期。", {}),
     _definition("care_calendar", "本地日历，核对起始日及之后的连续日期和星期。", {"start_date": _STR, "days": _NUM}),
     _definition("skill_read", "复诊或就诊摘要前读取 visit-review。日常管理规则已加载。", {"name": _STR}, ["name"]),
+    _definition("medication_status", "只读某天用药提醒和已服、跳过或未登记状态。day 为 YYYY-MM-DD，默认今天。", {"day": _STR}),
     _definition("task_list", "查找本人其他会话中的计划。", {"status": _STR}),
     _definition("task_get", "查看计划当前真实步骤及其 ID、日期、现有结果。", _TASK, ["task_id"]),
     _definition("task_create", "创建一份待接受的计划，每个步骤 title 必须包含 YYYY-MM-DD 日期、时段、动作。", {
@@ -64,7 +66,7 @@ _TOOLS = [
       for name, desc in _MEASUREMENTS.items()],
 ]
 _READ = {"task_get", "task_list", "skill_read", "health_summary", "guideline_search", "get_current_time",
-         "automation_list", "care_calendar"}
+         "automation_list", "care_calendar", "medication_status"}
 _APPROVAL = {
     "automation_create": "同意给这份计划安排一次本地复盘吗？",
     "health_log": "请核对测量时间、读数和单位，确认后才会记入健康记录。",
@@ -146,9 +148,14 @@ class CareExecutor(ToolExecutor):
         self.loaded_records: dict[str, dict] = {}
         self.denied: set[str] = set()
         self.task_dates: list[str] = []
+        self.logged: list[dict] = []
 
     def tool_definitions(self, mode: str) -> tuple[list[dict], list[dict]]:
         allowed = _READ | {"task_create"} if mode == "plan" else None
+        if intent.get() in READ_ONLY:
+            allowed = _READ
+            if intent.get() in ("help", "hold"):
+                allowed = set()
         return [t for t in _TOOLS if allowed is None or t["function"]["name"] in allowed], []
 
     def activate_tools(self, query: str, mode: str) -> dict:
@@ -194,6 +201,8 @@ class CareExecutor(ToolExecutor):
         if name == "get_current_time":
             local = datetime.now(ZoneInfo(app.timezone))
             return dumps({"timezone": app.timezone, "iso": local.isoformat(timespec="minutes"), "weekday": weekday(local.date())})
+        if name == "medication_status":
+            return dumps(await app.medication.status(arguments))
         if name == "care_calendar":
             return dumps(await app.calendar(arguments))
         if name == "guideline_search":
@@ -235,6 +244,7 @@ class CareExecutor(ToolExecutor):
             if name == "health_log":
                 args.setdefault("timezone", app.timezone)
                 result = await app.health.log(args, source_ref=run_id)
+                self.logged.append(result["record"])
             else:
                 result = await app.health.correct(args, source_ref=run_id)
             verb = "已有相同记录，未重复添加" if result["duplicate"] else ("已更正" if name == "health_correct" else "已记录")
@@ -268,14 +278,14 @@ class CareExecutor(ToolExecutor):
                 if changes:
                     await self._approve_once(run_id, call_id, name, {"task_id": before["id"], "changes": changes},
                                              "同意调整这些计划步骤吗？其余日期保持不变。")
-                result = await app.plans.update(arguments, run_id, expected_steps=before["steps"])
+                result = await app.plans.update(arguments, run_id, expected_steps=before["steps"], readings=self.logged)
                 if result["duplicate"]:
                     self.receipts.append("计划中已有相同内容，未重复写入。")
                 else:
                     prior = {s["id"]: s for s in before["steps"]}
                     for step in result["task"]["steps"]:
                         if prior[step["id"]] != step:
-                            note = step.get("result") or ""
+                            note = "" if step.get("reading_ids") and self.logged else (step.get("result") or "")
                             self.receipts.append(f"{step['title']} · {STATES[step['status']]} {note}".strip())
             else:
                 result = await app.task_get(arguments)
@@ -308,7 +318,7 @@ class CareExecutor(ToolExecutor):
     async def review_answer(self, run: dict, content: str | None, *, may_retry: bool) -> tuple[str | None, str | None]:
         prompt = run["user_message"]
         text = (content or "").strip()
-        needed = missing_action(run, text, self.successes)
+        needed = missing_action(run, text, self.successes, intent=intent.get())
         receipts = list(dict.fromkeys(self.receipts))
         if self.denied:
             return "\n".join([*receipts, "你拒绝的操作未执行，本轮不会再次申请。"]), None
@@ -320,6 +330,8 @@ class CareExecutor(ToolExecutor):
                 return prior, None
         if needed and needed not in self.failed and not self.rechecked and may_retry:
             self.rechecked = True
+            if needed == "查询本机记录":
+                return None, "请先实际查询再回答。计划用 task_list 和 task_get，服药登记用 medication_status，测量用 health_summary。"
             if needed == "task_create":
                 return None, (
                     "用户本轮给出了具体的周期、动作与时段，要求生成可接受的计划。请调用 task_create 把它交给用户确认。"
@@ -342,7 +354,7 @@ class CareExecutor(ToolExecutor):
             self.evidence = await self.services.search({"query": prompt[:2000]})
             self.citations = self.evidence["results"]
             fallback = True
-        elif needed in ("task_get", "health_summary"):
+        elif needed in ("task_get", "health_summary", "查询本机记录"):
             return "这次未能查到可核对的本机记录，请从计划或指标记录页查看。", None
         elif needed and receipts:
             receipts.append("另有操作未收到成功回执，请在对应页面核对。")
@@ -360,9 +372,10 @@ class CareExecutor(ToolExecutor):
                 text = "\n".join([self.evidence["guidance"], *[c["summary"] for c in self.evidence["results"]]])
         if receipts and not self.evidence:
             return "\n".join(receipts), None
-        if self.windows and (VISIT.search(prompt) or FIGURES_ONLY.search(prompt) or "没有记录的日期" in prompt):
+        figures = FIGURES_ONLY.search(prompt) or ("没有记录的日期" in prompt and not self.tasks)
+        if self.windows and (VISIT.search(prompt) or figures):
             return await self._local_figures(prompt, bool(VISIT.search(prompt))), None
-        if ("task_get" in self.successes and len(self.tasks) == 1 and REVIEW.search(prompt)
+        if (intent.get() != "read" and "task_get" in self.successes and len(self.tasks) == 1 and REVIEW.search(prompt)
                 and not self.evidence and not self.windows and "task_create" not in self.successes):
             task = next(iter(self.tasks.values()))
             today = datetime.now(ZoneInfo(self.services.timezone)).date()

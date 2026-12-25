@@ -74,7 +74,7 @@ def runtime(out: Path) -> None:
 def web_assets(desktop: Path, out: Path) -> None:
     dist = desktop / "dist"
     if not (dist / "index.html").is_file() or not any(
-        b"medication.list" in path.read_bytes() for path in (dist / "assets").glob("*.js")
+        b"care.route" in path.read_bytes() for path in (dist / "assets").glob("*.js")
     ):
         raise ValueError("先在 desktop 目录构建慢病管理界面")
     for file in dist.rglob("*"):

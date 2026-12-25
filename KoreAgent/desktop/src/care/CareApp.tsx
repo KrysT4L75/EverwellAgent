@@ -9,7 +9,7 @@ import { localStamp, metricGroup, readingValue, type Notify, type OpenChat, type
 import { Load, Problem } from './Common'
 import Chat from './Chat'
 import Records, { EntryDialog, type Entry } from './Records'
-import Plans, { Checkin, planPrompt, stepState } from './Plans'
+import Plans, { Checkin, checkinPrompt, planPrompt, stepState } from './Plans'
 import Guides from './Guides'
 import ProfilePage, { ModelSettings } from './Profile'
 import { AddMedication, DoseLine, MedicationPanel, useMedication, type Meds } from './Medication'
@@ -34,6 +34,16 @@ function Today({ data, meds, go, chat, open, add, notify }: SummaryProps) {
   const profile = data.profile.data
   const readings = summary.data?.records || []
   const active = data.plans.data?.filter(p => p.status === 'active') || []
+  const idea = checkinPrompt(active, data.today)
+  const dismissKey = 'everwell:checkin:' + (idea?.id || '')
+  const [dismissed, dismiss] = useState('')
+  const hidden = () => {
+    try { return localStorage.getItem(dismissKey) === data.today } catch { return false }
+  }
+  const mute = () => {
+    dismiss(dismissKey + data.today)
+    try { localStorage.setItem(dismissKey, data.today) } catch { /* Session only */ }
+  }
   const pending = data.plans.data?.filter(p => p.status === 'pending') || []
   const steps = active.flatMap(plan => plan.steps.filter(step => step.title.includes(data.today)).map(step => ({ plan, step })))
   const [editing, setEditing] = useState<{ plan: Plan, step: Plan['steps'][number] }>()
@@ -64,6 +74,11 @@ function Today({ data, meds, go, chat, open, add, notify }: SummaryProps) {
           <button onClick={() => setEditing({plan,step})}>{state.observed ? state.label : '打卡'}</button>
         </div>
       })}
+      {idea && !hidden() && dismissed !== dismissKey + data.today &&
+        <div className="care-line">
+          <button className="ew-link" title={idea.prompt} onClick={()=>chat(idea)}>{idea.label}</button>
+          <button className="care-quiet" aria-label="今天不再提示" title="今天不再提示" onClick={mute}><X size={14}/></button>
+        </div>}
       {steps.length > 3 && <button className="ew-link" onClick={() => go('plans')}>还有 {steps.length - 3} 项</button>}
       {!!active.length && !steps.length && <p>{active[0].title}</p>}
       {!!active.length && <button className="ew-link" onClick={() => go('plans')}>查看进度与复盘</button>}

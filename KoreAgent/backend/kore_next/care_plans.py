@@ -7,7 +7,9 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from .care_reports import reading
 from .tasks import TaskService
+from .util import dumps, loads
 
 if TYPE_CHECKING:
     from .care import CareApplication
@@ -56,6 +58,85 @@ class CareTaskService(TaskService):
     def __init__(self, db, lock: asyncio.Lock):
         super().__init__(db)
         self.lock = lock
+
+    async def link_previous_checkins(self):
+        """Link only an exact model-produced note saved by the same run as a measurement."""
+        if await self.db.get_json("care.linked_checkins"):
+            return
+        tasks = {t["id"]: t for t in await super().list(limit=-1)}
+        if tasks:
+            rows = await self.db.fetchall(
+                """SELECT r.id,r.measured_at,e.data_json FROM health_records r
+                   JOIN events e ON e.run_id=r.source_ref AND e.type='tool_call' WHERE r.supersedes IS NULL"""
+            )
+            dirty = set()
+            for row in rows:
+                call = loads(row["data_json"], {}).get("tool_call") or {}
+                args = call.get("arguments", {})
+                if call.get("name") != "task_update" or not isinstance(args, dict):
+                    continue
+                task = tasks.get(str(args.get("task_id")))
+                if not task or not isinstance(args.get("steps"), list):
+                    continue
+                for step in task["steps"]:
+                    if step.get("reading_ids") or not step.get("result") or step["status"] != "completed":
+                        continue
+                    if row["measured_at"][:10] not in step["title"]:
+                        continue
+                    if any(isinstance(s, dict) and s.get("id") == step["id"] and s.get("result") == step["result"]
+                           and s.get("status") == "completed" for s in args["steps"]):
+                        step["reading_ids"] = [row["id"]]
+                        dirty.add(task["id"])
+            for task_id in dirty:
+                await self._save(tasks[task_id])
+        await self.db.set_json("care.linked_checkins", True)
+
+    @staticmethod
+    def _merge_steps(existing, incoming):
+        steps = TaskService._merge_steps(existing, incoming)
+        changes = {s["id"]: s for s in incoming}
+        for step in steps:
+            change = changes.get(step["id"], {})
+            if "status" in change:
+                step["reading_ids"] = change.get("reading_ids", [])
+        return steps
+
+    async def _resolve_readings(self, tasks):
+        refs = [s for task in tasks for s in task["steps"] if s.get("reading_ids")]
+        ids = set(rid for step in refs for rid in step["reading_ids"])
+        if not ids:
+            return
+        # A reference can span several corrections. Resolve in bulk without a write on read.
+        rows = await self.db.fetchall(
+            """WITH RECURSIVE versions(root, id) AS (
+                  SELECT value,value FROM json_each(?)
+                  UNION ALL SELECT v.root,r.id FROM versions v JOIN health_records r ON r.supersedes=v.id
+               ) SELECT v.root,r.* FROM versions v JOIN health_records r ON r.id=v.id
+               WHERE NOT EXISTS(SELECT 1 FROM health_records n WHERE n.supersedes=r.id)""",
+            (dumps(sorted(ids)),),
+        )
+        current = {row["root"]: {k: row[k] for k in row.keys() if row[k] is not None} for row in rows}
+        for step in refs:
+            texts = []
+            for rid in step["reading_ids"]:
+                entry = current.get(rid)
+                if not entry or entry["voided"]:
+                    texts.append("关联读数已撤销，请核对打卡")
+                elif entry["measured_at"][:10] not in step["title"]:
+                    texts.append("测量日期已更正，请核对打卡")
+                else:
+                    texts.append(reading(entry))
+            step["result"] = "、".join(texts)
+
+    async def get(self, task_id):
+        task = await super().get(task_id)
+        await self._resolve_readings([task])
+        return task
+
+    async def list(self, **kwargs):
+        tasks = await super().list(**kwargs)
+        await self._resolve_readings(tasks)
+        return tasks
 
     async def active_context(self, conversation_id, *, run_id=None):
         async with self.lock:
@@ -109,7 +190,8 @@ class CarePlans:
             )
             return {"task": task, "duplicate": False}
 
-    async def update(self, params: dict, run_id: str | None = None, *, expected_steps: list | None = None) -> dict:
+    async def update(self, params: dict, run_id: str | None = None, *, expected_steps: list | None = None,
+                     readings: list[dict] | None = None) -> dict:
         if set(params) - {"task_id", "steps"}:
             raise ValueError("只能按已有步骤 ID 打卡或调整时段")
         updates = params.get("steps")
@@ -146,6 +228,10 @@ class CarePlans:
                     result = change.get("result")
                     if result is not None and (not isinstance(result, str) or len(result) > 1000):
                         raise ValueError("打卡备注请控制在 1000 字以内")
+                    if status == "completed" and readings:
+                        refs = [r["id"] for r in readings if r["measured_at"][:10] == day.isoformat()]
+                        if refs:
+                            change.update(reading_ids=refs, result="已记录测量")
                     if status == "pending":
                         change["result"] = None
                     elif current["status"] != status and result is None:
@@ -154,7 +240,9 @@ class CarePlans:
                     changes.append(change)
             if not changes:
                 return {"task": task, "duplicate": True}
-            return {"task": await self.app.task_service.update(task["id"], {"steps": changes}, run_id=run_id), "duplicate": False}
+            saved = await self.app.task_service.update(task["id"], {"steps": changes}, run_id=run_id)
+            await self.app.task_service._resolve_readings([saved])
+            return {"task": saved, "duplicate": False}
 
     async def checkin(self, params: dict) -> dict:
         step = {"id": params["step_id"], "status": params["status"]}

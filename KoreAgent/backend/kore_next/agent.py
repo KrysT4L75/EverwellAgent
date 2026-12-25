@@ -550,6 +550,8 @@ class ModelClient:
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=request_body,
             ) as response:
+                if response.is_error:
+                    await response.aread()
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
@@ -698,6 +700,8 @@ class ModelClient:
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json={**body, "stream": True},
             ) as response:
+                if response.is_error:
+                    await response.aread()
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
@@ -891,6 +895,8 @@ class ModelClient:
                 headers={"x-api-key": api_key, "anthropic-version": "2023-06-01", "Content-Type": "application/json"},
                 json={**body, "stream": True},
             ) as response:
+                if response.is_error:
+                    await response.aread()
                 response.raise_for_status()
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):

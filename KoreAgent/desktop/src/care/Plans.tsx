@@ -67,6 +67,25 @@ export function stepState(step: Step, today: string) {
   }
 }
 
+// Use observed steps only. A missing entry does not mean that a measurement was missed.
+export function checkinPrompt(plans: Plan[], today: string) {
+  for (const plan of plans) {
+    if (plan.status !== 'active' || !plan.steps.length) continue
+    const dates = plan.steps.map(s => s.title.match(/\d{4}-\d\d-\d\d/)?.[0] || '')
+    const ended = dates.every((d,i) => d && (d < today || d === today && stepState(plan.steps[i],today).observed))
+    const gaps = plan.steps.filter((s,i) => dates[i] && dates[i] < today && !stepState(s,today).observed)
+    if (!ended && !gaps.length) continue
+    const done = plan.steps.filter(s=>s.status === 'completed').length
+    return {
+      id: plan.id, conversation: plan.owner_conversation_id || undefined,
+      label: ended ? `完成 ${done} / ${plan.steps.length} 项，一起回顾` : `有 ${gaps.length} 项还没登记，查看安排`,
+      prompt: ended
+        ? `请回顾我的「${plan.title}」计划，列出完成、明确跳过、未登记的日期，给一个下次更容易坚持的办法。只读不写。`
+        : `帮我查「${plan.title}」哪些日期还没登记，今天还有什么安排？没登记不代表没做，先不用改记录。`,
+    }
+  }
+}
+
 export function reviewState(item: Pick<Review, 'status' | 'last_run_status'>) {
   if (item.status === 'active') return '已安排'
   if (item.status === 'paused') return '已暂停'
