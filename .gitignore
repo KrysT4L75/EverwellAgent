@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 **/.koreagent-next/
+**/.everwell/
 **/workspace/
 **/settings/secrets.json
 **/secrets.json
@@ -46,6 +47,5 @@ runtime/
 *.app/
 *.tsbuildinfo
 
-# Pre-release working notes remain local
-/KoreAgent与慢病管理-技术评估.md
-/验证/DeepSeek慢病管理实测.md
+# Keep local notes, old builds and simulation logs out of the repository.
+/.local-archive/

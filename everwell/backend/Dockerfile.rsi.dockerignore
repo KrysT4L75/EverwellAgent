@@ -1,0 +1,5 @@
+**
+!requirements.txt
+!everwell/
+!everwell/*.py
+everwell/__pycache__
