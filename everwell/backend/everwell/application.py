@@ -647,6 +647,9 @@ class Application:
         item = next((p for p in saved.get("providers", []) if p.get("provider") == provider), {})
         return {"provider": provider, **item, "api_key": self.secrets.get(provider)}
 
+    def _model_client(self, config: dict):
+        return ModelClient(self.settings, config)
+
     async def _execute_run(self, run: dict[str, Any], recovery_state: dict[str, Any] | None = None, *, trial=None) -> dict[str, Any]:
         # 新 Run 从会话历史组装上下文；恢复 Run 则从检查点继续，沿用已消耗的预算。
         run.update(status="running", started_at=now(), updated_at=now())
@@ -655,7 +658,7 @@ class Application:
         read_skill = False
         try:
             model_config = await self._active_model_config() if trial is None else {}
-            model = ModelClient(self.settings, model_config) if trial is None else trial
+            model = self._model_client(model_config) if trial is None else trial
             if recovery_state:
                 # Recovery resumes from model-facing messages and cumulative usage,
                 # so the new run inherits its predecessor's budget and tool state.

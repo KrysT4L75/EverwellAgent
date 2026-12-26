@@ -152,6 +152,20 @@ describe('care message privacy', () => {
     ])
   })
 
+  it('labels each answer by its actual route while hiding intermediate model output', () => {
+    expect(visibleMessages([
+      { role: 'assistant', name: 'care_qwen', content: 'private', tool_calls: [{ id: '1', name: 'health_log', arguments: {} }] },
+      { role: 'tool', content: 'raw receipt' },
+      { role: 'assistant', name: 'care_qwen', content: '已记录' },
+      { role: 'assistant', name: 'care_deepseek', content: '请补充单位' },
+      { role: 'assistant', name: 'care_local', content: '已记住' },
+    ])).toEqual([
+      { role: 'assistant', content: '已记录', source: '本机 Qwen3.5-4B · LoRA' },
+      { role: 'assistant', content: '请补充单位', source: 'DeepSeek API' },
+      { role: 'assistant', content: '已记住', source: '本机规则' },
+    ])
+  })
+
   it('renders only known source links and never loads remote images', () => {
     const text = '[原文](https://example.test/paper) [其他](https://other.test) ![图](https://other.test/image)'
     const html = renderToStaticMarkup(<Reply text={text} sources={new Set(['https://example.test/paper'])}/>)

@@ -10,7 +10,18 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import care_knowledge, data_directory
 from .application import Application, RpcFault, required
-from .care_checks import complete_reading, family_entry, general_request, plan_goal
+from .care_checks import clinical_question, complete_reading, family_entry, general_request, glucose_needs_unit, plan_goal
+from .care_local import (
+    FOLLOW,
+    LOCAL_MODEL,
+    LocalInferenceError,
+    LocalModel,
+    LocalWorker,
+    engine,
+    local_history,
+    measurement_task,
+    paths,
+)
 from .care_memory import CareMemory, feedback
 from .care_plans import CarePlans, CareTaskService, calendar_window
 from .care_preferences import Preference, explicit, extract, has_time, record_topic, slot_in, standalone
@@ -85,8 +96,15 @@ class CareApplication(Application):
         self.task_service = CareTaskService(self.db, self.plans.lock)
         self.profile = {"conditions": [], "goals": [], "notes": "", "timezone": "Asia/Shanghai"}
         self.memory_service = CareMemory(self)
+        self.local_worker = LocalWorker(data / "runtime" / "qwen")
         self._sending: set[str] = set()
         self._instructions = ""
+
+    async def close(self) -> None:
+        try:
+            await super().close()
+        finally:
+            await self.local_worker.close()
 
     async def _initialize_storage(self) -> None:
         await super()._initialize_storage()
@@ -124,6 +142,7 @@ class CareApplication(Application):
         methods = {name: _checked(fn) for name, fn in super().methods().items() if name in _SHARED}
         extras = {
             "care.route": self.route, "memory.undo": self.memory_service.undo,
+            "care.qwen.status": self.qwen_status,
             "care.preferences.discovery": self.memory_service.set_discovery,
             "medication.list": self.medication.list, "medication.add": self.medication.add,
             "medication.change": self.medication.change,
@@ -141,8 +160,28 @@ class CareApplication(Application):
     def timezone(self) -> str:
         return self.profile["timezone"]
 
+    async def qwen_status(self, params: dict) -> dict:
+        return {"available": paths() is not None, "model": LOCAL_MODEL, "loaded": self.local_worker.loaded,
+                "demo": self.settings.model_demo}
+
+    @staticmethod
+    def _engine(params: dict, text: str) -> str:
+        choice = params.get("engine", "deepseek")
+        if choice not in ("deepseek", "qwen", "hybrid"):
+            raise ValueError("请选择健康对话模型")
+        if choice == "hybrid":
+            local = params.get("mode") != "plan" and not clinical_question(text) and (
+                measurement_task(text) or (len(text) < 60 and FOLLOW.match(text) and not re.search("计划|提醒|建议|药", text))
+            )
+            return "qwen" if local else "deepseek"
+        return choice
+
     async def route(self, params: dict) -> dict:
         text = params.get("content")
+        if isinstance(text, str) and self._engine(params, text) == "qwen":
+            return {"channel": "care"}
+        if isinstance(text, str) and params.get("care_only") and params.get("mode") != "plan" and glucose_needs_unit(text):
+            return {"channel": "care"}
         if (isinstance(text, str) and standalone(text) and explicit(text)
                 and (params.get("care_only") or params.get("current") == "care" or re.search("健康|饮食|血压|血糖|体重", text))
                 and extract(text, self.memory_service.today())):
@@ -170,7 +209,14 @@ class CareApplication(Application):
         self.profile = new
         return await self.profile_get({})
 
+    def _model_client(self, config: dict):
+        if config["provider"] == "local_qwen":
+            return LocalModel(self.local_worker, self.memory_service.today(), self.timezone)
+        return super()._model_client(config)
+
     async def _active_model_config(self) -> dict:
+        if engine.get() == "qwen":
+            return {"provider": "local_qwen", "model": LOCAL_MODEL, "api_key": ""}
         return {"provider": "deepseek", "model": MODEL, "base_url": BASE_URL,
                 "api_key": self.secrets.get("deepseek") or self.settings.api_key, "thinking": "disabled", "temperature": 0}
 
@@ -258,6 +304,21 @@ class CareApplication(Application):
             item["last_run_status"] = states.get(item.get("last_run_id"))
         return data
 
+    async def _add_message(self, cid: str, message: dict) -> None:
+        if engine.get() and message["role"] in ("user", "assistant") and not message.get("name"):
+            message = {**message, "name": "care_" + engine.get()}
+        await super()._add_message(cid, message)
+
+    async def _event(self, run: dict, kind: str, **data):
+        if engine.get() == "qwen":
+            data.update(provider="local_qwen", model=LOCAL_MODEL)
+        return await super()._event(run, kind, **data)
+
+    async def _role_model_config(self, role: str):
+        if engine.get() == "qwen":
+            return None
+        return await super()._role_model_config(role)
+
     async def _post_run(self, run: dict, result: dict) -> None:
         changed = []
         try:
@@ -272,12 +333,17 @@ class CareApplication(Application):
 
     def _history_for_model(self, history: list[dict]) -> list[dict]:
         # Do not replay stale readouts, recalled documents, or action arguments into a later turn.
+        if engine.get() == "qwen":
+            return [{"role": m["role"], "content": m["content"]} for m in local_history(history)]
         visible = [
-            m for m in history if m.get("name") != "care_local"
+            m for m in history if m.get("name") not in ("care_local", "care_qwen")
             if (m["role"] == "user" and (m is history[-1] or m.get("name") != self.automation_message_name))
             or (m["role"] == "assistant" and not m.get("tool_calls"))
         ]
         messages = super()._history_for_model(visible[-24:])
+        for m in messages:
+            if m.get("name") == "care_deepseek":
+                del m["name"]
         if messages and messages[-1]["role"] == "user" and intent.get() not in READ_ONLY:
             last = messages[-1]["content"]
             if plan_goal(last):
@@ -299,6 +365,7 @@ class CareApplication(Application):
         policy = ("计划模式。只查资料和计划。目标与日期明确则调用 task_create 一次，否则问缺少的信息。"
                   if mode == "plan" else "日常模式。建计划也需等待本人接受。")
         focus = {
+            "clarify_unit": "本次血糖没有原始单位。仅用一句话询问 mmol/L 还是 mg/dL。不能从数值猜测，不可声称已经保存。",
             "help": "对方在问软件用法。简短介绍从输入一次读数开始，避免无关医学资料，不要求先建档。",
             "read": "本轮只查询。服药状态用 medication_status，计划先 task_list 再 task_get，读数查 health_summary。用最新数据回答。"
                     "回顾计划时分别列完成、明确跳过、未登记的日期。没有登记不可表述为没有测或没做。"
@@ -340,17 +407,36 @@ class CareApplication(Application):
             )
         if cid in self._sending or active_review:
             raise RpcFault(-32001, "本次对话仍在处理上一条消息，请稍后再发")
+        selected = self._engine(params, text)
+        local = selected == "qwen"
+        if not local and params.get("mode") != "plan" and choice not in READ_ONLY and glucose_needs_unit(text):
+            choice = "clarify_unit"
         self._sending.add(cid)
         token = intent.set(choice)
         try:
-            configured = (await self.care_model_get({}))["configured"]
+            configured = not local and (await self.care_model_get({}))["configured"]
             if choice not in READ_ONLY and params.get("mode") != "plan" and standalone(text):
                 prefs = extract(text, self.memory_service.today())
                 if prefs and (explicit(text) or (not configured and self.memory_service.discovery)):
                     return await self._local_reply(cid, text, "", preferences=prefs)
-            if not configured:
+            if local:
+                if (params.get("mode") == "plan" or clinical_question(text)
+                        or not (measurement_task(text) or len(text) < 60 and FOLLOW.match(text))):
+                    return await self._local_reply(cid, text, "本机 Qwen 支持体重、血压和血糖的登记、查询与更正。其他问题请切换到 DeepSeek API。")
+                if not paths():
+                    raise RpcFault(-32000, "尚未配置本机 Qwen，请查看模型设置。本条消息没有发送到云端。")
+            elif not configured:
                 raise RpcFault(-32000, "自由对话需要配置 DeepSeek 密钥。明确偏好、快速计划、录入和趋势可以离线使用。")
-            return await super().conversation_send(params)
+            selected_token = engine.set(selected)
+            try:
+                return await super().conversation_send(params)
+            except RpcFault as exc:
+                if local and exc.code == -32603:
+                    reason = str(exc.__cause__) if isinstance(exc.__cause__, LocalInferenceError) else "本机 Qwen 未能响应。"
+                    raise RpcFault(-32000, reason + "本次没有改用云端。") from None
+                raise
+            finally:
+                engine.reset(selected_token)
         finally:
             intent.reset(token)
             self._sending.discard(cid)

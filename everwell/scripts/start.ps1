@@ -1,4 +1,4 @@
-param([switch]$Web, [switch]$NoBrowser, [switch]$Check)
+param([switch]$Web, [switch]$NoBrowser, [switch]$Check, [switch]$ModelDemo)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -57,7 +57,7 @@ if (-not (Test-Path -LiteralPath $Python) -or -not (Test-Path -LiteralPath $Pip)
 
 # Check for dependencies without importing missing modules: Windows PowerShell 5
 # treats a Python traceback on stderr as a terminating error under Stop.
-& $Python -c "import importlib.util, sys; sys.exit(not all(importlib.util.find_spec(name) for name in ('fastapi', 'uvicorn')))"
+& $Python -c "import importlib.util, sys; sys.exit(not all(importlib.util.find_spec(name) for name in ('fastapi', 'uvicorn', 'socksio')))"
 $BackendDependenciesReady = $LASTEXITCODE -eq 0
 if (-not $BackendDependenciesReady) {
   Write-Host '[Everwell] Installing backend dependencies...'
@@ -67,7 +67,7 @@ if (-not $BackendDependenciesReady) {
 }
 
 $NpmCommand = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
-if ($Web -or $Check) {
+if ($Web -or $Check -or $ModelDemo) {
   $Index = Join-Path $Desktop 'dist\index.html'
   $Sources = @((Join-Path $Desktop 'src'), (Join-Path $Desktop 'index.html'), (Join-Path $Desktop 'vite.config.ts'),
     (Join-Path $Desktop 'package-lock.json'), (Join-Path $Desktop 'package.json'))
@@ -80,6 +80,7 @@ if ($Web -or $Check) {
   $WebArgs = @('-IB', (Join-Path $PSScriptRoot 'start_local.py'))
   if ($NoBrowser) { $WebArgs += '--no-browser' }
   if ($Check) { $WebArgs += '--check' }
+  if ($ModelDemo) { $WebArgs += '--model-demo' }
   Invoke-CheckedCommand -FilePath $Python -Arguments $WebArgs -FailureMessage 'Local service stopped.'
   return
 }

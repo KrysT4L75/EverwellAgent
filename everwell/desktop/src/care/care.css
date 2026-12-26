@@ -392,3 +392,22 @@
 .ew-quick-plan summary { color: var(--accent); }
 .ew-quick-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .ew-quick-plan .primary { width: 100%; margin-top: 12px; }
+
+.care-shell .care-compose select.ew-model-select {
+  max-width: 150px; color: var(--accent); font-weight: 550; background: var(--tint); border-radius: 7px;
+}
+.ew-demo-note {
+  padding: 6px 12px; text-align: center; color: var(--accent); background: var(--tint); font-size: 12px;
+}
+.ew-model-source { display: block; margin-bottom: 6px; color: var(--accent); font-weight: 550; font-size: 12px; }
+.care-shell .ew-model-example {
+  max-width: 95%; margin: 0 auto; padding: 10px 14px; font-size: 13px; line-height: 1.6; text-align: left;
+  color: var(--muted); border: 1px solid var(--line); background: white; border-radius: 14px; white-space: normal;
+}
+.care-shell .ew-model-example span { color: var(--accent); font-weight: 600; margin-right: 9px; }
+.care-shell .ew-model-example:hover { background: var(--tint); }
+.ew-compose-tools { flex-wrap: wrap; }
+@media(max-width: 550px) {
+  .care-shell .care-compose select.ew-model-select { max-width: 115px; font-size: 12px; }
+  .ew-compose-tools { gap: 2px; }
+}

@@ -64,11 +64,15 @@ function ApprovalCard({ item, data }: { item: Approval, data: CareData }) {
 
 // Keep intermediate tool text, reasoning and traces out of the patient-facing history.
 export function visibleMessages(messages: Message[]) {
-  const items: Array<{ role: 'user' | 'assistant' | 'review', content: string, urgent?: boolean }> = []
+  const items: Array<{ role: 'user' | 'assistant' | 'review', content: string, urgent?: boolean, source?: string }> = []
   for (const message of messages) {
     if (message.name === 'care_review') items.push({ role: 'review', content: '系统已发起定时复盘' })
     else if (message.name === 'care_urgent' && message.role === 'assistant' && message.content)
       items.push({ role: 'assistant', content: message.content, urgent: true })
+    else if (message.role === 'assistant' && message.content && !message.tool_calls?.length &&
+      ['care_deepseek', 'care_qwen', 'care_local'].includes(message.name || ''))
+      items.push({role:'assistant', content: message.content, source: message.name === 'care_qwen' ?
+        '本机 Qwen3.5-4B · LoRA' : message.name === 'care_deepseek' ? 'DeepSeek API' : '本机规则'})
     else if (message.content && (message.role === 'user' || (message.role === 'assistant' && !message.tool_calls?.length)))
       items.push({ role: message.role, content: message.content })
   }
@@ -92,7 +96,8 @@ export function Reply({ text, sources }: { text: string, sources: Set<string> })
 }
 
 type Thread = { id: string, channel: Workspace }
-type Draft = { text: string, plan: boolean, channel: Channel }
+type Engine = 'deepseek' | 'qwen' | 'hybrid'
+type Draft = { text: string, plan: boolean, channel: Channel, engine?: Engine }
 type Props = {
   nav: Navigation, data: CareData, open: boolean, toggle(): void, request?: Parameters<OpenChat>[0],
   go(page: Page): void, notify: Notify, due: number,
@@ -118,7 +123,8 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const invalidate = useInvalidate()
   const [thread, setThread] = useState<Thread>(blank)
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() => ({
-    [keyOf(blank)]: { ...emptyDraft, channel: initialChannel(window.location.search) },
+    [keyOf(blank)]: { ...emptyDraft, channel: initialChannel(window.location.search),
+      engine: new URLSearchParams(window.location.search).get('engine') === 'qwen' ? 'qwen' : 'deepseek' },
   }))
   const [outgoing, setOutgoing] = useState<{ key: string, text: string, previous: number }>()
   const [failure, setFailure] = useState<{ key: string, error: unknown }>()
@@ -138,7 +144,6 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const change = (patch: Partial<Draft>) => setDrafts(prev => ({
     ...prev, [key]: { ...(prev[key] || emptyDraft), ...patch },
   }))
-  const target = destination(draft.text, draft.channel, channel)
   const med = draft.channel === 'general' ? null : medicationDraft(draft.text, data.timezone)
   const refresh = () => Promise.all([
     invalidate('thread','conversations','runs','plans','approvals','preferences','summary','profile','reviews'),
@@ -169,6 +174,11 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
     queryKey: care ? ['care','thread',id] : ['conversation',id], enabled: !!id,
     queryFn: () => current.call<{ conversation: Conversation, messages: Message[] }>('conversation.get',{conversation_id:id}),
   })
+  const previous = detail.data?.messages.slice().reverse().find(m => m.role === 'user')
+  const engine = draft.engine || (previous?.name === 'care_qwen' ? 'qwen' : 'deepseek')
+  const target = engine === 'qwen' && draft.channel !== 'general' ? 'care' : destination(draft.text, draft.channel, channel)
+  const local = target === 'care' && engine === 'qwen'
+  const example = data.localModel.data?.demo ? '我昨天测到空腹血糖6.1，帮我记一下。' : '帮我查一下今天的体重记录。'
   const sources = useQuery({
     queryKey: ['care','sources'], enabled: data.connected && care, staleTime: Infinity,
     queryFn: async () => (await careRpc.call<{sources:{url:string}[]}>('guideline.sources')).sources,
@@ -262,10 +272,10 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
       setFailure(undefined)
       try {
         let ticket: string | undefined
-        if (draft.channel !== 'general' && data.connected && data.model.data?.configured) {
+        if (!local && draft.channel !== 'general' && data.connected && data.model.data?.configured) {
           const route = await careRpc.call<{channel?: Workspace, ticket?: string}>('care.route', {
             content: text, current: id ? channel : undefined, care_only: draft.channel === 'care',
-            has_plan: data.plans.data?.some(p => p.status === 'active') || false,
+            engine, mode: draft.plan ? 'plan' : 'normal', has_plan: data.plans.data?.some(p => p.status === 'active') || false,
           })
           nextChannel = route.channel || target
           ticket = route.ticket
@@ -281,8 +291,10 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
           void cache.invalidateQueries({queryKey:nextChannel === 'care' ? ['care','conversations'] : ['conversations']})
         }
         setOutgoing({key:destinationKey,text,previous:newThread ? 0 : messages.length})
-        setDrafts(prev => ({...prev,[key]:emptyDraft,[destinationKey]:{...emptyDraft,channel:draft.channel}}))
-        await client.call('conversation.send',{conversation_id:selectedId,content:text,mode:draft.plan ? 'plan':'normal',ticket})
+        const cleared = { ...emptyDraft, channel: draft.channel, engine }
+        setDrafts(prev => ({ ...prev, [key]: draft.channel === 'care' ? cleared : emptyDraft, [destinationKey]: cleared }))
+        await client.call('conversation.send',{conversation_id:selectedId,content:text,mode:draft.plan ? 'plan':'normal',ticket,
+          ...(nextChannel === 'care' ? {engine} : {})})
       } catch (error) {
         if (error instanceof RpcError && /cancelled|interrupted/i.test(error.message)) notify('已停止回复。')
         else {
@@ -363,9 +375,10 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
           </div>}
         </div>}
         <div className="ew-end"/>
-        {!data.model.data?.configured && data.connected && <button onClick={()=>go('settings')}>设置密钥</button>}
+        {!local && !data.model.data?.configured && data.connected && <button onClick={()=>go('settings')}>设置密钥</button>}
         {!open && <button aria-label="打开健康栏" onClick={toggle}><PanelRightOpen size={17}/>我的健康</button>}
       </header>
+      {data.localModel.data?.demo && <div className="ew-demo-note">演示档案 · 正常退出服务后清空记录，请只用模拟数据</div>}
       {!!due && <button className="ew-due" onClick={()=>go('medication')}><Bell size={15}/>有 {due} 项用药提醒待核对</button>}
       <div className={'ew-flow'+(empty ? ' welcome':'')}>
         <div className="care-messages" ref={scroll} aria-live="polite">
@@ -377,9 +390,13 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
               onRecover={run_id=>action.mutate({method:'run.recover',params:{run_id}})}/>
           </>}
           {empty && <h1>今天想聊点什么？</h1>}
+          {empty && target === 'care' && !draft.text && !draft.plan && <button className="ew-model-example"
+            onClick={() => {change({text:example,channel:'care'}); input.current?.focus()}}>
+            <span>试一句</span>{example}</button>}
           {care ? messages.map((item, index) => <article className={`care-bubble ${item.role}${item.urgent ? ' urgent' : ''}`} key={index}>
             {item.role === 'assistant' ? <>
               {item.urgent && <strong role="alert">请优先联系当地急救</strong>}
+              {item.source && <span className="ew-model-source">{item.source}</span>}
               <div className="care-answer"><Reply text={item.content} sources={allowed}/></div>
               <button className="care-quiet" aria-label="复制回复" title="复制回复" onClick={async e => {
                 const body = e.currentTarget.parentElement!.querySelector<HTMLElement>('.care-answer')!
@@ -394,7 +411,8 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
           {outgoing?.key === key && messages.length === outgoing.previous && !failure &&
             <article className="care-bubble user">{outgoing.text}</article>}
           {!care && live && waiting && <LiveRun live={live}/>}
-          {waiting && !approvals.length && (care || !live) && <p role="status" className="care-muted">正在回复…</p>}
+          {waiting && !approvals.length && (care || !live) && <p role="status" className="care-muted">{local ?
+            '本机 Qwen 正在处理，首次加载需要一点时间…' : '正在回复…'}</p>}
           {!waiting && preferences.map(item => <PreferenceCard {...{item, notify}} key={item.id + item.revision + item.status}
             previous={data.preferences.data?.active.find(p => p.id === item.supersedes_id)}/>)}
           {plans.map(plan => <PlanDecision key={plan.id} {...{plan, notify}}/>)}
@@ -415,11 +433,17 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
               }}/>
             <div className="ew-compose-tools">
               <select value={draft.channel} aria-label="消息去向" title="选择日常或健康对话。两边的历史和工具分开。"
-                onChange={e=>change({channel:e.target.value as Channel})}>
+                onChange={e=>change({channel:e.target.value as Channel,engine:'deepseek'})}>
                 <option value="auto">{med ? '本机提醒' : '自动分流'}</option>
                 <option value="general">日常对话</option><option value="care">健康对话</option>
               </select>
-              {!med && <button className="ew-plan" aria-pressed={draft.plan} onClick={()=>change({plan:!draft.plan})}
+              {!med && target === 'care' && <select className="ew-model-select" aria-label="健康对话模型"
+                value={engine} disabled={waiting} onChange={e=>{change({channel:'care',engine:e.target.value as Engine,
+                  plan:e.target.value === 'qwen' ? false : draft.plan});setFailure(undefined)}}>
+                <option value="deepseek">DeepSeek API</option><option value="qwen">本机 Qwen 4B</option>
+                <option value="hybrid">按任务分配</option>
+              </select>}
+              {!med && !local && <button className="ew-plan" aria-pressed={draft.plan} onClick={()=>change({plan:!draft.plan})}
                 title="计划模式"><BadgePlus size={15}/>计划模式</button>}
               <div className="ew-end"/>
               {run ? <button aria-label="停止回复" disabled={action.isPending} onClick={async()=>{
@@ -432,6 +456,9 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
           </div>
           <small className="ew-hint">{med ? '仅在本机填写，确认后才会保存提醒' :
             send.isPending && !outgoing ? '正在判断对话类型…' :
+            local ? (data.localModel.data?.available === false ? '未找到本机模型，请查看模型设置。不会自动切换到云端' :
+              '本机推理 · 体重、血压、血糖的登记、查询和更正') :
+            engine === 'hybrid' && target === 'care' ? '简单测量使用本机 Qwen，其他健康问题会发送给 DeepSeek' :
             draft.channel === 'auto' && data.model.data?.configured ? '自动模式由模型判断话题，切换时只带上这条消息' :
             id && target !== channel ? '将新开' + names[target] + '对话，只发送当前这条消息' :
             target === 'care' && !data.model.data?.configured ? '离线可试「请记住，回答简短一点」或右侧快速计划' :

@@ -126,7 +126,7 @@ export function ModelSettings({ data, notify, dirty }: { data: CareData, notify:
       <header className="care-line"><h2><KeyRound size={19}/>模型设置</h2>
         {config && <span className="care-tag">{config.configured ? '已配置密钥' : '未配置密钥'}</span>}</header>
       <Load query={data.model}/>
-      {config && <><h3>DeepSeek V4.1 Flash · 1214</h3><p className="care-muted">{config.model} · {config.base_url} · 版本跟随官方接口</p>
+      {config && <><h3>DeepSeek API</h3><p className="care-muted">{config.model} · {config.base_url} · 版本跟随官方接口</p>
         <p>慢病管理与通用助手共用 DeepSeek 密钥。更新会同时影响两边的 DeepSeek 调用。已保存的密钥不会在此显示。</p>
         <form autoComplete="off" onSubmit={e => {
           e.preventDefault()
@@ -144,6 +144,13 @@ export function ModelSettings({ data, notify, dirty }: { data: CareData, notify:
           <footer className="care-actions"><button type="submit" className="primary"
             disabled={!data.connected || save.isPending}>{config.configured ? '更新密钥' : '保存密钥'}</button></footer>
         </form></>}
+    </section>
+    <section className="care-panel">
+      <header className="care-line"><h2>本机 Qwen3.5-4B</h2>
+        <span className="care-tag">{data.localModel.data?.available ? '已找到模型' : '未配置'}</span></header>
+      <p>使用第三版 replay_ce 微调权重。选择「健康对话」后，可在输入框下方切换模型。首次使用时加载，空闲 5 分钟后自动释放显存。</p>
+      <p>本机模式只处理体重、血压、血糖记录。选择「按任务分配」时，其他健康请求使用 DeepSeek。已有记录仍可由健康工具按需读取。</p>
+      {!data.localModel.data?.available && <p className="care-muted">请按项目说明设置 EVERWELL_V02_QWEN_HOME，重启本机服务。</p>}
     </section>
     <section className="care-panel"><h2><ShieldCheck size={19}/>数据与使用范围</h2>
       <p>{privacy}</p>
