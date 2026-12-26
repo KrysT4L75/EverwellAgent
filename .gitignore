@@ -4,6 +4,7 @@
 !.env.example
 **/.koreagent-next/
 **/.everwell/
+**/.everwell-v0.2.0/
 **/workspace/
 **/settings/secrets.json
 **/secrets.json

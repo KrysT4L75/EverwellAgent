@@ -134,10 +134,14 @@ class Application:
     async def close(self) -> None:
         if self.automation_task:
             self.automation_task.cancel()
+            await asyncio.gather(self.automation_task, return_exceptions=True)
         for task in self.running.values():
             task.cancel()
-        for task in self.background_tasks:
-            task.cancel()
+        if self.background_tasks:
+            # Let short post-run writes close SQLite cleanly. Never wait indefinitely for a model.
+            _, pending = await asyncio.wait(tuple(self.background_tasks), timeout=0.25)
+            for task in pending:
+                task.cancel()
         for approval_id, waiter in list(self.approval_waiters.items()):
             if not waiter.done():
                 waiter.set_result(False)

@@ -78,6 +78,9 @@ export function useCareData() {
     return () => window.clearInterval(timer)
   }, [])
   const today = localStamp(timezone).slice(0, 10)
+  useEffect(() => {
+    if (connected) void query.invalidateQueries({ queryKey: ['care', 'preferences'] })
+  }, [query, today, timezone, connected])
   return { status, connected, profile, model, plans, preferences, approvals, runs, reviews, timezone, today }
 }
 

@@ -1,7 +1,7 @@
 {
   "name": "everwell-desktop",
   "productName": "Everwell",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "main": "dist-electron/electron/main.js",
   "scripts": {
@@ -11,7 +11,7 @@
     "build": "npm run typecheck && vite build && tsc -p tsconfig.electron.json",
     "test": "vitest run",
     "electron": "electron .",
-    "electron:dev": "concurrently -k \"vite\" \"tsc -w -p tsconfig.electron.json\" \"wait-on tcp:127.0.0.1:5173 && electron .\""
+    "electron:dev": "concurrently -k \"vite\" \"tsc -w -p tsconfig.electron.json\" \"wait-on tcp:127.0.0.1:5174 && electron .\""
   },
   "dependencies": {
     "@tanstack/react-query": "^5.59.0",

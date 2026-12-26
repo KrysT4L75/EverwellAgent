@@ -16,7 +16,9 @@ from .care_checks import (
     reading_request,
     validate_reading,
 )
+from .care_memory import feedback
 from .care_plans import weekday
+from .care_preferences import slot_in
 from .care_reports import FIGURES_ONLY, REVIEW, STATES, VISIT, figures, progress, reading, requested_measures, summary_scope, visit_sheet
 from .care_route import READ_ONLY, intent
 from .health import HEALTH_SCHEMAS
@@ -49,7 +51,7 @@ _TOOLS = [
     _definition("task_update", "仅更新目标日期的现有步骤。改时段传原 id 和带原日期的新 title，打卡传 id、status、result。", {
         **_TASK, "steps": _CHANGES,
     }, ["task_id", "steps"]),
-    _definition("core_memory_update", "仅在用户明确要求记住时提交一项长期偏好候选。记录时段一律用 routine。", {
+    _definition("core_memory_update", "提交用户原话中的一项个人偏好。记录时段用 routine。只按实际返回状态说明是否生效。", {
         "key": {"type": "string", "enum": ["routine", "diet", "activity", "communication"]}, "value": _STR,
     }, ["key", "value"]),
     _definition("care_profile_update", "仅本人明确要求建档/改档时提交。数组是更新后的完整字段，需确认。", {
@@ -144,7 +146,6 @@ class CareExecutor(ToolExecutor):
         self.receipts: list[str] = []
         self.tasks: dict[str, dict] = {}
         self.windows: list[dict] = []
-        self.pending_preference = None
         self.loaded_records: dict[str, dict] = {}
         self.denied: set[str] = set()
         self.task_dates: list[str] = []
@@ -256,8 +257,7 @@ class CareExecutor(ToolExecutor):
             return dumps(result)
         if name == "core_memory_update":
             result = await app.propose_preference(arguments["key"], arguments["value"], run)
-            if result["status"] == "candidate":
-                self.pending_preference = result["value"]
+            self.receipts.append(feedback(result))
             return dumps(result)
         if name == "task_list":
             tasks = await app.task_service.list(limit=100, status=arguments.get("status"))
@@ -278,7 +278,8 @@ class CareExecutor(ToolExecutor):
                 if changes:
                     await self._approve_once(run_id, call_id, name, {"task_id": before["id"], "changes": changes},
                                              "同意调整这些计划步骤吗？其余日期保持不变。")
-                result = await app.plans.update(arguments, run_id, expected_steps=before["steps"], readings=self.logged)
+                result = await app.plans.update(arguments, run_id, expected_steps=before["steps"], readings=self.logged,
+                                                chosen_slot=slot_in(prompt) if changes else "")
                 if result["duplicate"]:
                     self.receipts.append("计划中已有相同内容，未重复写入。")
                 else:
@@ -360,9 +361,6 @@ class CareExecutor(ToolExecutor):
             receipts.append("另有操作未收到成功回执，请在对应页面核对。")
         elif needed and needed not in self.successes and not receipts:
             return "尚未收到本机保存成功的回执。请先在对应页面核对记录，避免重复提交。", None
-        if self.pending_preference:
-            desc = f"已提交待审核的偏好「{self.pending_preference}」。在档案与偏好中确认后才会生效，现有安排不会自动改变。"
-            receipts.append(desc)
         if self.evidence:
             if not self.evidence["results"]:
                 return "\n".join([*receipts, "内置资料里没有找到足以回答这个问题的依据。个人诊疗请向医生核实。"]), None

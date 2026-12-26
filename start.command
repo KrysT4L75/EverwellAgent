@@ -21,7 +21,7 @@ if [ -x backend/.venv/bin/python ]; then
     exec backend/.venv/bin/python -IB scripts/start_local.py "$@"
 fi
 if command -v uv >/dev/null; then
-    exec uv run --no-project --python 3.12 --with-requirements backend/requirements.txt python -IB scripts/start_local.py "$@"
+    exec uv run --link-mode=copy --no-project --python 3.12 --with-requirements backend/requirements.txt python -IB scripts/start_local.py "$@"
 fi
 echo "请安装 uv，或在 everwell/backend/.venv 中安装 Python 依赖。"
 exit 1

@@ -11,7 +11,7 @@ import sys
 from ctypes import wintypes
 from pathlib import Path
 
-SERVICE = "com.koreagent-next.desktop.model-api-key"
+SERVICE = "com.everwell.v020.desktop.model-api-key"
 
 
 class SecretStore:

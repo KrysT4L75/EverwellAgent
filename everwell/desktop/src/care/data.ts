@@ -5,15 +5,22 @@ export type Profile = { conditions: string[], goals: string[], timezone: string,
 export type ModelConfig = { configured: boolean, model: string, provider: string, base_url: string }
 export type Candidate = MemoryItem & {
   risk_flags?: Record<string, boolean>, source_verified?: boolean, source_type?: string,
-  source_ref?: string, applicability?: string
+  source_ref?: string, applicability?: string, effective?: boolean, supersedes_id?: string,
+  review?: { decision: 'explicit_request' | 'confirmed' | 'restored' },
+  preference?: {
+    scope: string, origin: 'explicit' | 'inferred' | 'model' | 'followup' | 'plan_edits', conversation_id?: string,
+    starts_on?: string, through?: string, quote?: string, slot?: string,
+    context?: { steps?: number, records?: number },
+    edits?: { date: string, task_id: string, step_id: string }[],
+  }
 }
-export type Preferences = { candidates: Candidate[], active: Candidate[] }
+export type Preferences = { discovery?: boolean, candidates: Candidate[], active: Candidate[], superseded?: Candidate[] }
 export type Guide = {
   id: string, title: string, summary: string, source: string, url: string, section: string, year: string | number
 }
 export type Plan = Omit<Task, 'steps'> & {
   owner_conversation_id: string | null
-  steps: Array<Task['steps'][number] & { result?: string | null }>
+  steps: Array<Task['steps'][number] & { result?: string | null, editable_slot?: string }>
   constraints?: string[]
   success_criteria?: string[]
 }
@@ -127,16 +134,13 @@ export function readingPayload(draft: ReadingDraft, timezone: string, requestId:
   }
 }
 
-export const preferenceChecks = {
-  relevance: '这是我的长期偏好',
-  source: '我已核实内容来源',
-  applicability: '适用的情况和范围清楚',
-  sensitive_information: '没有密钥、个人身份或敏感健康信息',
-  prompt_injection: '没有要求助手绕过规则或更改权限的指令',
+export function canApprove(candidate: Candidate) {
+  return candidate.status === 'candidate' && candidate.source_verified === true &&
+    !Object.values(candidate.risk_flags || {}).some(Boolean)
 }
-export type Check = keyof typeof preferenceChecks
-export const checkKeys = Object.keys(preferenceChecks) as Check[]
-export function canApprove(candidate: Candidate, checks: Partial<Record<Check, boolean>>) {
-  return candidate.status === 'candidate' && candidate.source_verified !== false &&
-    !Object.values(candidate.risk_flags || {}).some(Boolean) && checkKeys.every(key => checks[key] === true)
+
+export function threadPreferences(data: Preferences | undefined, id?: string, latest?: string): Candidate[] {
+  if (!id || !data) return []
+  return [...data.candidates, ...data.active].filter(item => item.preference?.conversation_id === id &&
+    (item.status === 'candidate' || item.source_ref === latest))
 }

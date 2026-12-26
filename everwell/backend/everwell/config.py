@@ -33,16 +33,16 @@ class Settings:
     tavily_api_key: str = os.getenv("KORENEXT_TAVILY_API_KEY", "")
     http_allow_private_network: bool = os.getenv("KORENEXT_HTTP_ALLOW_PRIVATE_NETWORK", "false").lower() == "true"
     host: str = os.getenv("KORENEXT_HOST", "127.0.0.1")
-    port: int = int(os.getenv("KORENEXT_PORT", "8765"))
-    data_dir: Path = _path("KORENEXT_DATA_DIR", data_directory(ROOT))
-    user_skills_dir: Path = _path("KORENEXT_USER_SKILLS_DIR", data_directory(Path.home()) / "skills")
-    workspace_dir: Path = _path("KORENEXT_WORKSPACE_DIR", ROOT / "workspace")
+    port: int = int(os.getenv("EVERWELL_V02_PORT", "8766"))
+    data_dir: Path = _path("EVERWELL_V02_DATA_DIR", data_directory(Path.home()))
+    user_skills_dir: Path = _path("EVERWELL_V02_USER_SKILLS_DIR", data_dir / "skills")
+    workspace_dir: Path = _path("EVERWELL_V02_WORKSPACE_DIR", data_dir / "workspace")
     web_dir: Path | None = (
-        _path("KORENEXT_WEB_DIR", ROOT / "web") if os.getenv("KORENEXT_WEB_DIR", "").strip() else None
+        _path("EVERWELL_V02_WEB_DIR", ROOT / "web") if os.getenv("EVERWELL_V02_WEB_DIR", "").strip() else None
     )
     allowed_origins: tuple[str, ...] = tuple(
         origin.strip()
-        for origin in os.getenv("KORENEXT_ALLOWED_ORIGINS", "http://localhost:8765,http://127.0.0.1:8765").split(",")
+        for origin in os.getenv("EVERWELL_V02_ALLOWED_ORIGINS", "http://localhost:8766,http://127.0.0.1:8766").split(",")
         if origin.strip()
     )
     computer_enabled: bool = os.getenv("KORENEXT_COMPUTER_ENABLED", "false").lower() == "true"

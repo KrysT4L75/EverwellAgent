@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { CalendarClock, Check, ListChecks, MessageSquareText, Minus, Pencil } from 'lucide-react'
 import { useConfirmAction } from '../ConfirmDialog'
 import { careRpc as rpc } from '../rpc'
+import { PreferenceCard } from './PreferenceCard'
 import { Dialog, Load, Problem } from './Common'
 import { formatStamp, localStamp, type Notify, type OpenChat, type Plan, type Review } from './data'
 import { useInvalidate, type CareData } from './queries'
@@ -199,10 +200,81 @@ function Reviews({ data, notify, chat }: { data: CareData, notify: Notify, chat:
   </section>
 }
 
+const slots = ['起床后', '早饭后', '上午', '午饭后', '午休', '下午', '晚饭后', '晚上', '睡前']
+const topics = { diet: '饮食', blood_pressure: '血压', glucose: '血糖', weight: '体重', activity: '运动' }
+
+function QuickPlan({ notify }: { notify: Notify }) {
+  const [topic, setTopic] = useState('diet')
+  const [slot, setSlot] = useState('')
+  const [days, setDays] = useState(3)
+  const invalidate = useInvalidate()
+  const draft = useMutation({
+    mutationFn: () => rpc.call('care.plan.draft', { topic, slot, days }),
+    onSuccess: async () => {
+      setSlot('')
+      await invalidate('plans', 'conversations')
+      notify('草稿已生成，请核对每天的安排。')
+    },
+  })
+  return <details className="ew-quick-plan">
+    <summary>快速制定记录计划</summary>
+    <p className="care-muted">从今天开始，只安排整理记录的时间。无需联网。</p>
+    <form onSubmit={e => { e.preventDefault(); if (!draft.isPending) draft.mutate() }}>
+      <fieldset disabled={draft.isPending}>
+        <div className="ew-quick-fields">
+          <label>记录项目<select value={topic} onChange={e => setTopic(e.target.value)}>
+            {Object.entries(topics).map(([key, label]) => <option value={key} key={key}>{label}</option>)}
+          </select></label>
+          <label>持续时间<select value={days} onChange={e => setDays(Number(e.target.value))}>
+            <option value="3">3 天</option><option value="7">7 天</option>
+          </select></label>
+        </div>
+        <label>记录时段<select value={slot} onChange={e => setSlot(e.target.value)}>
+          <option value="">按偏好安排，未设置时留空</option>
+          {slots.map(s => <option key={s}>{s}</option>)}
+        </select></label>
+        <button className="primary" type="submit">生成待确认计划</button>
+      </fieldset>
+      <Problem error={draft.error}/>
+    </form>
+  </details>
+}
+
+function Reschedule({ step, plan, notify, close }: { step: Step, plan: Plan, notify: Notify, close(): void }) {
+  const [slot, setSlot] = useState(step.editable_slot || '')
+  const invalidate = useInvalidate()
+  const save = useMutation({
+    mutationFn: () => rpc.call('care.plan.reschedule', {
+      task_id: plan.id, step_id: step.id, expected_title: step.title, slot,
+    }),
+    onSuccess: async () => {
+      await invalidate('plans', 'preferences')
+      close()
+      notify('已调整这一天的记录时段。')
+    },
+    onError: () => invalidate('plans'),
+  })
+  return <Dialog title="调整记录时段" close={close} busy={save.isPending}>
+    <h3>{step.title}</h3>
+    <label>改到<select value={slot} onChange={e => setSlot(e.target.value)}>
+      <option disabled value="">选择时段</option>
+      {slots.map(s => <option key={s}>{s}</option>)}
+    </select></label>
+    <p className="care-muted">只改这一步，保留其他日期和长期偏好。</p>
+    <Problem error={save.error}/>
+    <footer className="care-actions">
+      <button disabled={save.isPending} onClick={close}>取消</button>
+      <button className="primary" disabled={!slot || slot === step.editable_slot || save.isPending}
+        onClick={() => save.mutate()}>只改这一天</button>
+    </footer>
+  </Dialog>
+}
+
 function PlanCard({ plan, notify, chat, configured, today }: {
   plan: Plan, notify: Notify, chat: OpenChat, configured: boolean, today: string
 }) {
   const [editing, setEditing] = useState<Step | null>(null)
+  const [moving, setMoving] = useState<Step | null>(null)
   const confirm = useConfirmAction()
   const invalidate = useInvalidate()
   const finish = useMutation({
@@ -228,8 +300,12 @@ function PlanCard({ plan, notify, chat, configured, today }: {
         <div><strong>{step.title}</strong>
           {step.description && <small>{step.description}</small>}
           {typeof step.result === 'string' && step.result && <p>{step.result}</p>}</div>
-        {active && editable && <button className="care-quiet" onClick={() => setEditing(step)}>
-          {observed ? <><Pencil size={14}/>更正</> : '打卡'}</button>}
+        {active && <div className="ew-step-actions">
+          {!observed && step.editable_slot !== undefined && (step.title.match(/\d{4}-\d\d-\d\d/)?.[0] || '') >= today &&
+            <button className="care-quiet" onClick={() => setMoving(step)}>调时段</button>}
+          {editable && <button className="care-quiet" onClick={() => setEditing(step)}>
+            {observed ? <><Pencil size={14}/>更正</> : '打卡'}</button>}
+        </div>}
       </div>
     })}
     <footer className="care-tools">
@@ -244,6 +320,7 @@ function PlanCard({ plan, notify, chat, configured, today }: {
     </footer>
     <Problem error={finish.error}/>
     {active && configured && conversation && <ScheduleReview plan={plan} notify={notify}/>}
+    {moving && <Reschedule plan={plan} step={moving} notify={notify} close={() => setMoving(null)}/>}
     {editing && <Checkin plan={plan} step={editing} notify={notify} close={() => setEditing(null)}/>}
   </article>
 }
@@ -251,10 +328,18 @@ function PlanCard({ plan, notify, chat, configured, today }: {
 export default function Plans({ data, chat, notify }: { data: CareData, chat: OpenChat, notify: Notify }) {
   const plans = data.plans.data || []
   const active = plans.filter(plan => ['pending', 'active', 'blocked'].includes(plan.status))
+  const suggestion = data.preferences.data?.candidates.find(item => item.preference?.origin === 'plan_edits')
+  const proposal = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (suggestion) proposal.current?.scrollIntoView({ block: 'nearest' })
+  }, [suggestion?.id])
   const previous = plans.filter(plan => plan.status === 'completed')
   return <div className="care-stack">
     <div className="care-line"><p className="care-muted">先确认计划，再按步骤打卡。需要时可以回到原对话复盘。</p>
       <button onClick={() => chat({ plan: true, prompt: planPrompt })}><ListChecks size={17}/>制定计划</button></div>
+    {suggestion && <div ref={proposal}><PreferenceCard item={suggestion} key={suggestion.id + suggestion.revision} notify={notify}
+      previous={data.preferences.data?.active.find(item => item.id === suggestion.supersedes_id)}/></div>}
+    <QuickPlan notify={notify}/>
     <Load query={data.plans}/>
     {data.plans.data && !active.length && <section className="care-panel">
       <h2>暂时没有进行中的计划</h2><p>可以从一周的记录计划开始，和助手商量适合自己的安排。</p>

@@ -13,9 +13,10 @@ import { reduceAgentEvent, type LiveRunState } from '../liveState'
 import { ArtifactInline, InlineApproval, LiveRun, MessageBubble, PlanDecision as GeneralPlan, RenameForm, TaskPanel } from '../ChatParts'
 import type { Approval, Artifact, Conversation, Message, PermissionScope, Task } from '../types'
 import { Load, Problem } from './Common'
-import { contextLabels, type Metric, metricLabel, type Notify, type OpenChat, type Page } from './data'
+import { threadPreferences, contextLabels, type Metric, metricLabel, type Notify, type OpenChat, type Page } from './data'
 import { sourceUrl } from './Guides'
 import { PlanDecision } from './Plans'
+import { PreferenceCard } from './PreferenceCard'
 import { useInvalidate, type CareData } from './queries'
 import type { Navigation } from './CareApp'
 import { destination, medicationDraft, type MedicationDraft } from './channel'
@@ -250,6 +251,7 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const run = runs?.find(r => r.conversation_id === id && ['pending','running'].includes(r.status))
   const approvals = (care ? data.approvals.data : nav.approvals)?.filter(a => a.conversation_id === id) || []
   const plans = care ? data.plans.data?.filter(p => p.owner_conversation_id === id && p.status === 'pending') || [] : []
+  const preferences = care ? threadPreferences(data.preferences.data, id || undefined, recent?.id) : []
   const waiting = outgoing?.key === key || !!run
   const send = useMutation({
     mutationFn: async () => {
@@ -304,7 +306,7 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const empty = !messages.length && !waiting && failure?.key !== key && (!id || !!detail.data)
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [key,messages.length,approvals.length,plans.length,waiting,live?.content,nav.active])
+  }, [key,messages.length,approvals.length,plans.length,preferences.length,waiting,live?.content,nav.active])
   useEffect(() => {
     if (input.current) {
       input.current.style.height = 'auto'
@@ -393,6 +395,8 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
             <article className="care-bubble user">{outgoing.text}</article>}
           {!care && live && waiting && <LiveRun live={live}/>}
           {waiting && !approvals.length && (care || !live) && <p role="status" className="care-muted">正在回复…</p>}
+          {!waiting && preferences.map(item => <PreferenceCard {...{item, notify}} key={item.id + item.revision + item.status}
+            previous={data.preferences.data?.active.find(p => p.id === item.supersedes_id)}/>)}
           {plans.map(plan => <PlanDecision key={plan.id} {...{plan, notify}}/>)}
           {!care && tasks.data?.filter(t => t.status==='pending').map(task => <GeneralPlan key={task.id} task={task}
             pending={action.isPending} decide={ok => action.mutate({method:ok?'task.plan_accept':'task.plan_reject',params:{task_id:task.id}})}/>)}
@@ -430,7 +434,8 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
             send.isPending && !outgoing ? '正在判断对话类型…' :
             draft.channel === 'auto' && data.model.data?.configured ? '自动模式由模型判断话题，切换时只带上这条消息' :
             id && target !== channel ? '将新开' + names[target] + '对话，只发送当前这条消息' :
-            target === 'care' ? '健康对话会将相关档案与记录发送给 DeepSeek' :
+            target === 'care' && !data.model.data?.configured ? '离线可试「请记住，回答简短一点」或右侧快速计划' :
+            target === 'care' ? '使用模型时会将相关健康资料发送给 DeepSeek' :
             '日常对话可使用文件、终端和搜索等工具'}</small>
         </div>
       </div>

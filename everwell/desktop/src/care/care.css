@@ -93,7 +93,7 @@
   position: fixed;
   z-index: 25;
   left: 50%;
-  bottom: 26px;
+  top: 64px;
   transform: translateX(-50%);
   width: max-content;
   max-width: calc(100vw - 28px);
@@ -368,3 +368,27 @@
 @media (max-height: 460px) {
   .ew-flow.welcome { justify-content: flex-start; padding-bottom: 0; }
 }
+
+.care-profile-grid .care-panel > h2:not(:first-child) { margin-top: 22px; }
+
+/* Shared care preferences in the conversation and health rail */
+.ew-preference, .ew-quick-plan {
+  padding: 15px 16px; border-radius: 14px; background: var(--shade); border: 1px solid var(--line);
+  text-align: left; font-size: 14px; min-width: 0;
+}
+.ew-preference.proposed { background: #f3f8f6; border-color: #c9e1d9; }
+.ew-preference header { color: var(--accent); display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.ew-preference header span:last-child { margin-left: auto; color: var(--muted); }
+.ew-preference h3 { margin-block: 6px 2px; font-size: 16px; }
+.ew-preference p { margin: 4px 0; }
+.ew-preference details { font-size: 13px; margin-block: 6px; }
+.ew-preference summary { color: var(--accent); font-weight: 500; }
+.ew-preference .care-tools { margin-top: 11px; }
+.ew-preference .care-tools svg { margin-right: 4px; vertical-align: -2px; }
+.ew-panel-body .ew-preference { margin-block: 12px; }
+.care-messages .ew-preference { width: min(100%, 440px); align-self: flex-start; }
+.ew-period { font-size: 13px; color: var(--accent); }
+.ew-step-actions { display: flex; flex-direction: column; }
+.ew-quick-plan summary { color: var(--accent); }
+.ew-quick-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.ew-quick-plan .primary { width: 100%; margin-top: 12px; }

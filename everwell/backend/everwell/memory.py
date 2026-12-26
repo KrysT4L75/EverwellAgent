@@ -78,7 +78,7 @@ class MemoryService:
     async def create(
         self, *, title: str, summary: str, content: str, reason: str = "agent_tool",
         source_ref: str | None = None, applicability: str = "user", supersedes_id: str | None = None,
-        core_key: str | None = None, source_type: str = "manual",
+        core_key: str | None = None, source_type: str = "manual", preference: dict | None = None,
     ) -> dict[str, Any]:
         # 新记忆先作为候选保存；是否成为可注入上下文的事实由审核流程决定。
         stamp = now()
@@ -106,6 +106,8 @@ class MemoryService:
             "last_update_reason": reason,
             "archive_reason": None,
         }
+        if preference is not None:
+            memory["preference"] = preference
         memory["lineage_id"] = memory["lineage_id"] or memory["id"]
         await self.db.execute(
             "INSERT INTO memories(id,data_json,status,updated_at) VALUES(?,?,?,?)",
@@ -128,6 +130,7 @@ class MemoryService:
     async def update(
         self, memory_id: str, *, title: str | None = None, summary: str | None = None, content: str | None = None,
         reason: str = "agent_tool", source_ref: str | None = None, source_type: str | None = None,
+        preference: dict | None = None,
     ) -> dict[str, Any]:
         memory = await self.get(memory_id, touch=False)
         if memory["status"] in {"active", "quarantined"}:
@@ -140,6 +143,8 @@ class MemoryService:
             )
         if memory["status"] != "candidate":
             raise ValueError("Only a candidate or active memory can be updated")
+        if preference is not None:
+            memory["preference"] = preference
         if title is not None:
             memory["title"] = title.strip()[:120]
         if summary is not None:
@@ -161,6 +166,10 @@ class MemoryService:
         required = {"relevance", "source", "applicability", "sensitive_information", "prompt_injection"}
         if not reviewer.strip() or not required.issubset(checks) or not all(checks[key] is True for key in required):
             raise ValueError("Reviewer and all five review checks are required")
+        return await self._activate(memory_id, {"reviewer": reviewer.strip(), "checks": checks})
+
+    async def _activate(self, memory_id: str, review: dict) -> dict[str, Any]:
+        """Commit an authorized decision. Only the workspace policy supplies the review record."""
         async with self.db.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             row = await (await db.execute("SELECT data_json FROM memories WHERE id=?", (memory_id,))).fetchone()
@@ -188,7 +197,7 @@ class MemoryService:
                     "UPDATE memories SET data_json=?,status=?,updated_at=? WHERE id=?",
                     (dumps(previous), "superseded", stamp, previous_id),
                 )
-            memory.update(status="active", review={"reviewer": reviewer.strip(), "checks": checks, "reviewed_at": stamp}, updated_at=stamp)
+            memory.update(status="active", review={**review, "reviewed_at": stamp}, updated_at=stamp)
             await db.execute(
                 "UPDATE memories SET data_json=?,status=?,updated_at=? WHERE id=?",
                 (dumps(memory), "active", stamp, memory_id),

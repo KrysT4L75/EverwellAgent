@@ -1,3 +1,4 @@
+param([switch]$Web, [switch]$NoBrowser, [switch]$Check)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -30,7 +31,7 @@ function Invoke-CheckedCommand {
 }
 
 $PyLauncher = Get-Command 'py.exe' -ErrorAction SilentlyContinue
-if (-not $PyLauncher) {
+if (-not $PyLauncher -and (-not (Test-Path -LiteralPath $Python) -or -not (Test-Path -LiteralPath $Pip))) {
   throw 'Python launcher (py.exe) was not found. Install Python 3.12 and enable the Python launcher.'
 }
 
@@ -66,6 +67,22 @@ if (-not $BackendDependenciesReady) {
 }
 
 $NpmCommand = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
+if ($Web -or $Check) {
+  $Index = Join-Path $Desktop 'dist\index.html'
+  $Sources = @((Join-Path $Desktop 'src'), (Join-Path $Desktop 'index.html'), (Join-Path $Desktop 'vite.config.ts'),
+    (Join-Path $Desktop 'package-lock.json'), (Join-Path $Desktop 'package.json'))
+  if (-not (Test-Path -LiteralPath $Index) -or
+      (Get-ChildItem -LiteralPath $Sources -File -Recurse | Where-Object LastWriteTime -gt (Get-Item -LiteralPath $Index).LastWriteTime | Select-Object -First 1)) {
+    if (-not $NpmCommand) { throw 'Install Node.js 20+ with npm to build the web interface.' }
+    Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'ci', '--ignore-scripts', '--no-audit', '--no-fund') -FailureMessage 'npm ci failed.'
+    Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'run', 'build:web') -FailureMessage 'Web build failed.'
+  }
+  $WebArgs = @('-IB', (Join-Path $PSScriptRoot 'start_local.py'))
+  if ($NoBrowser) { $WebArgs += '--no-browser' }
+  if ($Check) { $WebArgs += '--check' }
+  Invoke-CheckedCommand -FilePath $Python -Arguments $WebArgs -FailureMessage 'Local service stopped.'
+  return
+}
 if (-not $NpmCommand) {
   throw 'npm.cmd was not found. Install Node.js 20 or newer and reopen PowerShell.'
 }

@@ -64,18 +64,12 @@ def main():
     parser.add_argument("--check", action="store_true", help="仅检查软件和资料，不打开档案")
     parser.add_argument("--computer", action="store_true", help="启动 macOS 电脑辅助程序，仍需系统权限与操作审批")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8766)
     args = parser.parse_args()
     if not 0 <= args.port <= 65535:
         parser.error("无效的端口")
     os.umask(0o077)
     sys.path.insert(0, str(ROOT / "backend"))
-    from everwell import data_directory
-
-    data = data_directory(Path.home())
-    os.environ.setdefault("KORENEXT_DATA_DIR", str(data))
-    os.environ.setdefault("KORENEXT_WORKSPACE_DIR", str(data / "workspace"))
-    os.environ.setdefault("KORENEXT_USER_SKILLS_DIR", str(data / "skills"))
     if args.computer:
         os.environ["KORENEXT_COMPUTER_ENABLED"] = "true"
     try:

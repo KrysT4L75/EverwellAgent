@@ -20,6 +20,11 @@ def main() -> int:
     native = subprocess.run
 
     def isolated(args, *positional, **kwargs):
+        # Windows may assign new repositories to Administrators rather than the invoking user.
+        if os.name == "nt" and isinstance(args, list) and args[:1] == ["git"] and kwargs.get("cwd"):
+            repo = Path(kwargs["cwd"]).resolve()
+            if repo.is_relative_to(Path(tmp).resolve()):
+                args = ["git", "-c", f"safe.directory={repo.as_posix()}", *args[1:]]
         if not isinstance(args, list) or not args or args[0] != "/usr/bin/security":
             return native(args, *positional, **kwargs)
         item = (args[args.index("-s") + 1], args[args.index("-a") + 1])
@@ -37,8 +42,8 @@ def main() -> int:
             "HOME": tmp, "USERPROFILE": tmp, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp,
             "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_DOTENV_DISABLED": "1",
-            "KORENEXT_DATA_DIR": str(Path(tmp) / "data"), "KORENEXT_WORKSPACE_DIR": str(Path(tmp) / "workspace"),
-            "KORENEXT_USER_SKILLS_DIR": str(Path(tmp) / "skills"),
+            "EVERWELL_V02_DATA_DIR": str(Path(tmp) / "data"), "EVERWELL_V02_WORKSPACE_DIR": str(Path(tmp) / "workspace"),
+            "EVERWELL_V02_USER_SKILLS_DIR": str(Path(tmp) / "skills"),
         }
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]

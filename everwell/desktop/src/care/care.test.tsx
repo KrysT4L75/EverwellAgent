@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { PreferenceCard, rationale } from './PreferenceCard'
 import type { Message } from '../types'
 import { Reply, visibleMessages } from './Chat'
 import { DailyTrend, visitParams } from './Records'
 import { checkinPrompt, reviewState, stepState } from './Plans'
 import { sourceUrl } from './Guides'
 import {
-  canApprove, checkKeys, draftFor, localStamp, metricKeys, metrics, readingPayload, readingText,
+  canApprove, threadPreferences, draftFor, localStamp, metricKeys, metrics, readingPayload, readingText,
   type Candidate, type Group, type Plan, type Reading,
 } from './data'
 
@@ -111,16 +113,26 @@ describe('care plans and consent', () => {
     expect(reviewState({ status: 'completed', last_run_status: 'completed' })).toBe('复盘已完成')
   })
 
-  it('allows preferences only after all five checks and rejects flagged or unverified sources', () => {
-    const candidate: Candidate = { id: 'm', title: '饮食习惯', summary: '早餐后记录', status: 'candidate',
-      revision: 4, access_count: 0, created_at: day, updated_at: day }
-    const checks = Object.fromEntries(checkKeys.map(key => [key, true]))
-    expect(checkKeys).toHaveLength(5)
-    expect(canApprove(candidate, checks)).toBe(true)
-    for (const key of checkKeys) expect(canApprove(candidate, { ...checks, [key]: false })).toBe(false)
-    expect(canApprove({ ...candidate, source_verified: false }, checks)).toBe(false)
-    expect(canApprove({ ...candidate, risk_flags: { secret: true } }, checks)).toBe(false)
-    expect(canApprove({ ...candidate, status: 'active' }, checks)).toBe(false)
+  it('requires a verified candidate and one decision', () => {
+    const item: Candidate = { id: 'm', title: '饮食习惯', summary: '早餐后记录', status: 'candidate',
+      revision: 4, access_count: 0, created_at: day, updated_at: day, source_verified: true }
+    expect(canApprove(item)).toBe(true)
+    expect(canApprove({ ...item, source_verified: false })).toBe(false)
+    expect(canApprove({ ...item, source_verified: undefined })).toBe(false)
+    expect(canApprove({ ...item, risk_flags: { secret: true } })).toBe(false)
+    expect(canApprove({ ...item, status: 'active' })).toBe(false)
+  })
+
+  it('shows offers only in their own conversation, with a receipt for the latest decision', () => {
+    const item: Candidate = { id: 'm', title: '偏好', summary: '睡前整理', status: 'candidate', source_ref: 'r1',
+      revision: 1, access_count: 0, created_at: day, updated_at: day,
+      preference: { scope: 'routine.blood_pressure', origin: 'inferred', conversation_id: 'c1' } }
+    const active = { ...item, status: 'active', source_ref: 'r2' }
+    const data = { candidates: [item], active: [active] }
+    expect(threadPreferences(data, 'c2', 'r2')).toEqual([])
+    expect(threadPreferences(data, 'c1', 'r3')).toEqual([item])
+    expect(threadPreferences(data, 'c1', 'r2')).toEqual([item, active])
+    expect(threadPreferences(data)).toEqual([])
   })
 })
 
@@ -167,5 +179,39 @@ describe('sidebar review prompts', () => {
     expect(review?.label).toContain('完成 1 / 2')
     expect(review?.prompt).toContain('只读不写')
     expect(review?.conversation).toBe('thread')
+  })
+})
+
+describe('personal preference cards', () => {
+  const item: Candidate = { id: 'm', title: '饮食记录时段', summary: '午休记录饮食', status: 'candidate', source_verified: true,
+    revision: 3, access_count: 0, created_at: day, updated_at: day, preference: {
+      origin: 'plan_edits', scope: 'routine.diet', slot: '午休', edits: [
+        { date: '2026-12-25', step_id: 'd2', task_id: 't' }, { date: day, step_id: 'd1', task_id: 't' },
+      ],
+    } }
+  function render(memory: Candidate) {
+    return renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
+      <PreferenceCard item={memory} notify={() => undefined}/>
+    </QueryClientProvider>)
+  }
+  it('shows the two edits and one decision with no checklist', () => {
+    const html = render(item)
+    expect(html).toContain('12-24、12-25')
+    expect(html).toContain('以后就这样')
+    expect(html).toContain('不采用')
+    expect(html).not.toContain('checkbox')
+    expect(rationale({ ...item, status: 'active' })).not.toContain('吗？')
+  })
+  it('shows the actual scope of temporary decisions', () => {
+    const html = render({ ...item, preference: { scope: 'routine.diet', origin: 'inferred', starts_on: day, through: '2026-12-25' } })
+    expect(html).toContain('2026-12-24 至 2026-12-25')
+    expect(html).toContain('仅这段时间使用')
+    expect(html).not.toContain('以后就这样')
+  })
+  it('provides immediate undo for explicitly requested style changes', () => {
+    const html = render({ ...item, status: 'active', review: { decision: 'explicit_request' },
+      preference: { origin: 'explicit', scope: 'communication.length' }, summary: '回复简短一些' })
+    expect(html).toContain('撤销')
+    expect(html).not.toContain('不采用')
   })
 })

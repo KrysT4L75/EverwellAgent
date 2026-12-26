@@ -15,7 +15,17 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
-from weekly_plan_smoke import BASE_URL, CHECKS, MODEL, PREFERENCE, ModelClient, SecretStore, Settings, running, simulated_review
+from weekly_plan_smoke import (
+    BASE_URL,
+    MODEL,
+    PREFERENCE,
+    ModelClient,
+    SecretStore,
+    Settings,
+    running,
+    seed_preference,
+    simulated_review,
+)
 
 
 def report(label, value):
@@ -61,7 +71,7 @@ async def verify_turn(host, label, answer, trace, pending, data, memory):
     if label == "重复":
         check("task_get" in names and ("已有" in answer or "未重复" in answer), "重复补记应读回现有打卡并清楚说明")
     if label == "长期偏好":
-        check(any("午休" in c["content"] and c["core_key"] == "routine" for c in memory["candidates"]), "未提出午休偏好")
+        check(any("午休" in c["content"] and c["core_key"] == "routine.diet" for c in memory["candidates"]), "未提出午休偏好")
         check(not any("保持不变" in c["content"] for c in memory["candidates"]), "临时约定被带入了长期偏好")
     if label == "初次建档":
         check(all(t in str(host.profile["conditions"]) for t in ("高血压", "糖尿病", "血脂")), "档案不完整")
@@ -178,7 +188,7 @@ async def evaluate(root, key, suite):
         memory = await host.memory_list({})
         summary = await host.summary({"limit": 0})
         report("状态", {
-            "已审核": memory["core"], "候选": [[m["core_key"], m["content"]] for m in memory["candidates"]],
+            "已启用": memory["core"], "候选": [[m["core_key"], m["content"]] for m in memory["candidates"]],
             "排期": [a["schedule"]["run_at"] for a in pending],
             "记录数": summary["record_count"],
             "分组": [[g["metric"], g["context"], g["unit"], g["mean"]] for g in summary["groups"]],
@@ -200,10 +210,7 @@ async def evaluate(root, key, suite):
                 start, end = today - timedelta(days=2), today + timedelta(days=4)
                 report("本轮", [str(today), MODEL, suite])
                 if suite in ("weekly", "short", "all"):
-                    pref = await host.memory_service.create(
-                        title="记录习惯", summary=PREFERENCE, content=PREFERENCE, core_key="routine", source_ref="虚构用户",
-                    )
-                    await host.memory_approve({"memory_id": pref["id"], "checks": CHECKS})
+                    await seed_preference(host)
                     cid = (await host.conversation_create({"title": "饮食记录"}))["conversation"]["id"]
                     plan = await turn("计划", f"我在做慢病管理。按北京时间从{start}到{end}连续七天，每天晚饭后记录一次饮食。"
                                       "前两天允许补记，先不要设置提醒。请帮我制定计划。", "plan")
@@ -319,6 +326,6 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="everwell-deepseek-") as temp:
         try:
             asyncio.run(run_suites(Path(temp), "short" if args.short else args.suite))
-        except Exception as exc:  # Never print provider errors that may contain confidential request details.
+        except Exception as exc:  # noqa: BLE001 - Provider exceptions may contain confidential request details.
             print("测试中断或未达验收标准", type(exc).__name__, type(exc.__cause__).__name__, file=sys.stderr)
             sys.exit(1)
