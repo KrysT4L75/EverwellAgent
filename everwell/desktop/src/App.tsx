@@ -11,11 +11,12 @@ import { approvalFacts, approvalTitle, permissionScopeLabel } from './approvalPr
 import { queryKeysForAgentEvent } from './eventInvalidation'
 import { ConfirmProvider, useConfirmAction } from './ConfirmDialog'
 import PreferencesView from './PreferencesView'
+import { GeneralMemoryRow, MemoryRetrieval, type GeneralMemory } from './MemoryControls'
 import RunExplorer from './RunExplorer'
 import { rpc } from './rpc'
 import CareApp, { type ChatAction } from './care/CareApp'
 import { openUrl, Status, statusChinese } from './ChatParts'
-import type { Approval, Artifact, Automation, MemoryItem, PermissionScope, Run, Task } from './types'
+import type { Approval, Artifact, Automation, PermissionScope, Run, Task } from './types'
 
 export type View='chat'|'runs'|'automations'|'approvals'|'artifacts'|'computer'|'memory'|'settings'
 const nav:Array<[View,string,typeof MessageSquare]>=[
@@ -115,4 +116,32 @@ function formatBytes(value:number){if(value<1024)return`${value} B`;if(value<104
 
 function Computer(){const status=useQuery({queryKey:['computer'],queryFn:()=>rpc.call<any>('computer.status',{}),refetchInterval:15000});const observation=useQuery({queryKey:['observation'],queryFn:()=>rpc.call<any>('computer.latest_observation',{}),refetchInterval:10000});const permission=useMutation({mutationFn:(name:string)=>rpc.call('computer.request_permission',{permission:name}),onSuccess:()=>status.refetch()});return <Page title="电脑" subtitle="查看 macOS Computer Helper 的状态、权限、租约和最新观察。"><div className="computer-grid"><article className="card"><Cpu size={24}/><h3>Computer Runtime</h3>{status.isLoading?<Busy/>:<><Status value={status.data?.available?'available':'unavailable'}/><dl><dt>平台</dt><dd>{status.data?.platform}</dd><dt>运行时</dt><dd>{status.data?.runtime||'—'}</dd><dt>辅助功能</dt><dd>{status.data?.permissions?.accessibility}</dd><dt>屏幕录制</dt><dd>{status.data?.permissions?.screen_recording}</dd><dt>机器租约</dt><dd>{status.data?.lease?.busy?`Run ${status.data.lease.owner_run_id?.slice(0,8)}`:'空闲'}</dd></dl>{status.data?.platform==='darwin'&&<div className="permission-actions"><button disabled={permission.isPending||status.data?.permissions?.accessibility==='granted'} onClick={()=>permission.mutate('accessibility')}>请求辅助功能权限</button><button disabled={permission.isPending||status.data?.permissions?.screen_recording==='granted'} onClick={()=>permission.mutate('screen_recording')}>请求屏幕录制权限</button></div>}<p>{status.data?.reason}</p>{permission.error&&<ErrorBox error={permission.error}/>}</>}</article><article className="observation"><h3>最新观察</h3>{observation.data?.observation?<><img alt="Computer Helper 最新桌面观察" src={computerScreenshotUrl(observation.data.observation.id)}/><div className="observation-summary"><span>{observation.data.observation.elements?.length||0} 个界面元素</span><span>{observation.data.observation.windows?.length||0} 个窗口</span></div><details><summary>查看元素树数据</summary><pre>{JSON.stringify(observation.data.observation,null,2)}</pre></details></>:<Empty icon={Cpu} title="没有观察数据" hint="运行电脑控制任务后会显示截图和元素树。"/>}</article></div></Page>}
 
-function Memory(){const query=useQuery({queryKey:['memory'],queryFn:()=>rpc.call<any>('memory.list',{})});const tasks=useQuery({queryKey:['tasks'],queryFn:()=>rpc.call<{tasks:Task[]}>('task.list',{limit:100}).then(x=>x.tasks)});const [tab,setTab]=useState<'active'|'archived'>('active');const memories:MemoryItem[]=query.data?.[tab]||[];return <Page title="记忆" subtitle="查看核心事实、活跃与归档的长期记忆，以及持续任务。"><div className="memory-layout"><section><div className="memory-title"><h2>核心记忆</h2><small>最近维护：{query.data?.maintenance?.last_run_at?new Date(query.data.maintenance.last_run_at).toLocaleString():'尚未运行'}</small></div>{query.data?.core_entries?.length?<dl className="core-entries">{query.data.core_entries.map((entry:any)=><div key={entry.key}><dt>{entry.key}</dt><dd>{entry.value}<small>修订 {entry.revision}</small></dd></div>)}</dl>:<div className="core-memory">尚未形成核心记忆。</div>}<div className="memory-tabs"><button className={tab==='active'?'active':''} onClick={()=>setTab('active')}>活跃 {query.data?.active_count||0}</button><button className={tab==='archived'?'active':''} onClick={()=>setTab('archived')}>归档 {query.data?.archived?.length||0}</button></div><div className="stack">{memories.map(item=><article className="memory-card" key={item.id}><Status value={item.status}/><h3>{item.title}</h3><p>{item.summary}</p><small>访问 {item.access_count} 次 · 修订 {item.revision} · {new Date(item.updated_at).toLocaleString()}</small></article>)}</div>{!memories.length&&<Empty icon={Brain} title={tab==='active'?'没有活跃记忆':'没有归档记忆'} hint="稳定偏好与长期事实会在运行结束后经过反思写入。"/>}</section><section><h2>持续任务</h2><div className="stack">{tasks.data?.map(task=><article className="memory-card" key={task.id}><Status value={task.status}/><h3>{task.title}</h3><p>{task.description||task.goal}</p><ol className="task-steps">{task.steps.map(step=><li key={step.id}><Status value={step.status}/>{step.title}</li>)}</ol><small>{new Date(task.updated_at).toLocaleString()}</small></article>)}</div>{!tasks.data?.length&&<Empty title="暂无持续任务" hint="Agent 创建的计划和任务会显示在这里。"/>}</section></div></Page>}
+function Memory() {
+  const query = useQuery({ queryKey: ['memory'], queryFn: () => rpc.call<GeneralMemory>('memory.list', {}) })
+  const tasks = useQuery({ queryKey: ['tasks'], queryFn: () => rpc.call<{tasks:Task[]}>('task.list', {limit:100}).then(x=>x.tasks) })
+  const [tab, setTab] = useState<'active'|'archived'>('active')
+  const data = query.data
+  const memories = data?.[tab] || []
+  return <Page title="记忆" subtitle="这里管理日常对话的记忆。健康对话的记忆在「档案与偏好」里。">
+    <div className="memory-layout"><section>
+      {query.error && <ErrorBox error={query.error}/>}
+      {!!data?.candidates.length && <>
+        <h2>待确认</h2>
+        {data.candidates.map(item => <GeneralMemoryRow key={item.id + item.revision} item={item}/>)}
+      </>}
+      <h2>核心记忆</h2>
+      {data?.core_entries.length ? <dl className="core-entries">{data.core_entries.map(entry =>
+        <div key={entry.key}><dt>{entry.key}</dt><dd>{entry.value}</dd></div>)}</dl> :
+        <p className="field-note">还没有每次对话都需要参考的内容。</p>}
+      <div className="memory-tabs">
+        <button aria-pressed={tab === 'active'} onClick={() => setTab('active')}>已记住 {data?.active.length || 0}</button>
+        <button aria-pressed={tab === 'archived'} onClick={() => setTab('archived')}>归档 {data?.archived.length || 0}</button>
+      </div>
+      {memories.map(item => <GeneralMemoryRow key={item.id + item.revision + item.status} item={item}/>)}
+      {!query.isLoading && !memories.length && <p className="field-note">{tab === 'active' ?
+        '试着在日常对话里说「请记住，我看周报时习惯先看结论」。' : '还没有归档的记忆。'}</p>}
+      {!!data?.superseded.length && <details><summary>已替换的版本</summary>
+        {data.superseded.map(item => <GeneralMemoryRow key={item.id} item={item}/>)}
+      </details>}
+      <MemoryRetrieval value={data?.retrieval}/>
+    </section><section><h2>持续任务</h2><div className="stack">{tasks.data?.map(task=><article className="memory-card" key={task.id}><Status value={task.status}/><h3>{task.title}</h3><p>{task.description||task.goal}</p><ol className="task-steps">{task.steps.map(step=><li key={step.id}><Status value={step.status}/>{step.title}</li>)}</ol><small>{new Date(task.updated_at).toLocaleString()}</small></article>)}</div>{!tasks.data?.length&&<Empty title="暂无持续任务" hint="Agent 创建的计划和任务会显示在这里。"/>}</section></div></Page>}

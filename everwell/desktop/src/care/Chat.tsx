@@ -17,6 +17,7 @@ import { threadPreferences, contextLabels, type Metric, metricLabel, type Notify
 import { sourceUrl } from './Guides'
 import { PlanDecision } from './Plans'
 import { PreferenceCard } from './PreferenceCard'
+import { GeneralMemoryRow, type GeneralMemory } from '../MemoryControls'
 import { useInvalidate, type CareData } from './queries'
 import type { Navigation } from './CareApp'
 import { destination, medicationDraft, type MedicationDraft } from './channel'
@@ -147,7 +148,7 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const med = draft.channel === 'general' ? null : medicationDraft(draft.text, data.timezone)
   const refresh = () => Promise.all([
     invalidate('thread','conversations','runs','plans','approvals','preferences','summary','profile','reviews'),
-    ...['conversation','conversations','runs','tasks','approvals','artifacts'].map(name =>
+    ...['conversation','conversations','runs','tasks','approvals','artifacts','memory'].map(name =>
       cache.invalidateQueries({ queryKey: [name] })),
   ])
   const select = (next: Thread) => {
@@ -261,6 +262,12 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const run = runs?.find(r => r.conversation_id === id && ['pending','running'].includes(r.status))
   const approvals = (care ? data.approvals.data : nav.approvals)?.filter(a => a.conversation_id === id) || []
   const plans = care ? data.plans.data?.filter(p => p.owner_conversation_id === id && p.status === 'pending') || [] : []
+  const daily = useQuery({
+    queryKey: ['memory'], enabled: !care && !!id,
+    queryFn: () => rpc.call<GeneralMemory>('memory.list', {}),
+  })
+  const generalNotes = !care && id ? daily.data?.candidates.filter(item =>
+    item.preference?.conversation_id === id || runs?.some(r => r.conversation_id === id && r.id === item.source_ref)) || [] : []
   const preferences = care ? threadPreferences(data.preferences.data, id || undefined, recent?.id) : []
   const waiting = outgoing?.key === key || !!run
   const send = useMutation({
@@ -318,7 +325,7 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
   const empty = !messages.length && !waiting && failure?.key !== key && (!id || !!detail.data)
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [key,messages.length,approvals.length,plans.length,preferences.length,waiting,live?.content,nav.active])
+  }, [key,messages.length,approvals.length,plans.length,preferences.length,generalNotes.length,waiting,live?.content,nav.active])
   useEffect(() => {
     if (input.current) {
       input.current.style.height = 'auto'
@@ -413,6 +420,7 @@ export default function Chat({ nav, data, open, toggle, request, go, notify, due
           {!care && live && waiting && <LiveRun live={live}/>}
           {waiting && !approvals.length && (care || !live) && <p role="status" className="care-muted">{local ?
             '本机 Qwen 正在处理，首次加载需要一点时间…' : '正在回复…'}</p>}
+          {!waiting && generalNotes.map(item => <GeneralMemoryRow key={item.id + item.revision} {...{ item, notify }}/>)}
           {!waiting && preferences.map(item => <PreferenceCard {...{item, notify}} key={item.id + item.revision + item.status}
             previous={data.preferences.data?.active.find(p => p.id === item.supersedes_id)}/>)}
           {plans.map(plan => <PlanDecision key={plan.id} {...{plan, notify}}/>)}

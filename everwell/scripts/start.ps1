@@ -69,13 +69,27 @@ if (-not $BackendDependenciesReady) {
 $NpmCommand = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
 if ($Web -or $Check -or $ModelDemo) {
   $Index = Join-Path $Desktop 'dist\index.html'
-  $Sources = @((Join-Path $Desktop 'src'), (Join-Path $Desktop 'index.html'), (Join-Path $Desktop 'vite.config.ts'),
+  $Sources = @((Join-Path $Desktop 'src'), (Join-Path $Desktop 'public'), (Join-Path $Desktop 'index.html'), (Join-Path $Desktop 'vite.config.ts'),
     (Join-Path $Desktop 'package-lock.json'), (Join-Path $Desktop 'package.json'))
   if (-not (Test-Path -LiteralPath $Index) -or
       (Get-ChildItem -LiteralPath $Sources -File -Recurse | Where-Object LastWriteTime -gt (Get-Item -LiteralPath $Index).LastWriteTime | Select-Object -First 1)) {
-    if (-not $NpmCommand) { throw 'Install Node.js 20+ with npm to build the web interface.' }
-    Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'ci', '--ignore-scripts', '--no-audit', '--no-fund') -FailureMessage 'npm ci failed.'
-    Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'run', 'build:web') -FailureMessage 'Web build failed.'
+    $Vite = Join-Path $NodeModules 'vite\bin\vite.js'
+    $Node = Get-Command 'node.exe' -ErrorAction SilentlyContinue
+    $InstalledLock = Join-Path $NodeModules '.package-lock.json'
+    $LockCurrent = (Test-Path -LiteralPath $InstalledLock) -and
+      (Get-Item -LiteralPath $InstalledLock).LastWriteTime -ge (Get-Item -LiteralPath (Join-Path $Desktop 'package-lock.json')).LastWriteTime
+    if ($Node -and (Test-Path -LiteralPath $Vite) -and ($LockCurrent -or -not $NpmCommand)) {
+      Push-Location $Desktop
+      try {
+        Invoke-CheckedCommand -FilePath $Node.Source -Arguments @($Vite, 'build') -FailureMessage 'Web build failed.'
+      } finally {
+        Pop-Location
+      }
+    } else {
+      if (-not $NpmCommand) { throw 'Install Node.js 20+ with npm to build the web interface.' }
+      Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'ci', '--ignore-scripts', '--no-audit', '--no-fund') -FailureMessage 'npm ci failed.'
+      Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'run', 'build:web') -FailureMessage 'Web build failed.'
+    }
   }
   $WebArgs = @('-IB', (Join-Path $PSScriptRoot 'start_local.py'))
   if ($NoBrowser) { $WebArgs += '--no-browser' }

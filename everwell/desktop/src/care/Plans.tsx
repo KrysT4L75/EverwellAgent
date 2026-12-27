@@ -335,14 +335,14 @@ export default function Plans({ data, chat, notify }: { data: CareData, chat: Op
   }, [suggestion?.id])
   const previous = plans.filter(plan => plan.status === 'completed')
   return <div className="care-stack">
-    <div className="care-line"><p className="care-muted">先确认计划，再按步骤打卡。需要时可以回到原对话复盘。</p>
+    <div className="care-line"><p className="care-muted">新计划需确认后才开始。</p>
       <button onClick={() => chat({ plan: true, prompt: planPrompt })}><ListChecks size={17}/>制定计划</button></div>
     {suggestion && <div ref={proposal}><PreferenceCard item={suggestion} key={suggestion.id + suggestion.revision} notify={notify}
       previous={data.preferences.data?.active.find(item => item.id === suggestion.supersedes_id)}/></div>}
     <QuickPlan notify={notify}/>
     <Load query={data.plans}/>
     {data.plans.data && !active.length && <section className="care-panel">
-      <h2>暂时没有进行中的计划</h2><p>可以从一周的记录计划开始，和助手商量适合自己的安排。</p>
+      <h2>暂时没有进行中的计划</h2><p>可以先试试 3 天的记录计划。</p>
     </section>}
     {active.map(plan => <PlanCard key={plan.id} {...{ plan, notify, chat }} today={data.today} configured={!!data.model.data?.configured}/>)}
     <Reviews {...{ data, notify, chat }}/>

@@ -10,21 +10,22 @@ type Decision = 'approve' | 'quarantine' | 'undo'
 export function rationale(item: Candidate) {
   const meta = item.preference
   if (!meta) return '无法核对这条偏好的来源。'
-  if (item.status === 'active' && item.effective === false)
-    return meta.through ? '会在指定日期使用。' : '临时偏好到期后恢复。'
+  if (meta.scope === 'note') {
+    if (meta.through) return '只在这段时间聊到相关话题时参考。'
+    return item.status === 'candidate' ? '仅供以后对话参考，不会自动排进计划。' : '只在相关对话中参考。'
+  }
   if (meta.origin === 'plan_edits') {
-    const dates = meta.edits?.map(edit => edit.date.slice(5)).reverse().join('、')
-    if (item.status === 'active') return `根据 ${dates} 两次调时段的选择，已用于今后的新计划。`
-    return `你分别把 ${dates} 两天的记录安排改到了${meta.slot}。以后也优先用这个时段吗？`
+    const dates = meta.edits?.map(edit => edit.date.slice(5)).sort().join('、')
+    const weekday = meta.weekday != null ? '周' + '一二三四五六日'[meta.weekday] : ''
+    if (item.status === 'active') return '根据 ' + dates + ' 两次调整，适用于今后新计划' + (weekday ? '里的' + weekday : '') + '。'
+    return '你把 ' + dates + ' 的记录都改到了' + meta.slot + '。以后' + (weekday ? '只在' + weekday : '') + '也这样安排吗？'
   }
-  if (item.status !== 'candidate') {
-    if (meta.through) return '仅在这段时间参考，到期后恢复原有偏好。'
-    return meta.scope.startsWith('communication.') ? '后续健康对话会参考。' : '只影响今后新建的安排。'
-  }
-  if (meta.through) return '只在这段时间使用，之后沿用原来的偏好。'
-  if (meta.origin === 'followup') return '结合上句讨论的项目，猜测你在说这个记录时段。理解对了吗？'
-  if (meta.origin === 'explicit') return '以后新建计划时优先参考，现有安排保持不变。'
-  return '从这次对话里发现的习惯，想让我以后也参考吗？'
+  if (item.status === 'active' && item.effective === false)
+    return meta.through ? '在指定日期使用。' : '遇到临时或指定星期的安排时，优先参考那些安排。'
+  if (meta.through) return '到期后恢复原来的偏好。'
+  if (meta.origin === 'followup' && item.status === 'candidate') return '结合上一句的项目，我理解为这个时段。对吗？'
+  if (meta.scope.startsWith('routine.')) return '只用于新计划，原有安排保持不变。'
+  return '后续健康对话会参考。'
 }
 
 export function PreferenceCard({ item, previous, notify, chat }: {
@@ -32,6 +33,7 @@ export function PreferenceCard({ item, previous, notify, chat }: {
 }) {
   const meta = item.preference
   const candidate = item.status === 'candidate'
+  const note = meta?.scope === 'note'
   const actionable = canApprove(item)
   const direct = item.review?.decision === 'explicit_request'
   const invalidate = useInvalidate()
@@ -40,14 +42,14 @@ export function PreferenceCard({ item, previous, notify, chat }: {
       memory_id: item.id, revision: item.revision, expected_status: item.status,
     }),
     onSettled: () => invalidate('preferences'),
-    onSuccess: (_, choice) => notify(choice === 'approve' ? '已采用，原计划和记录保持不变。' :
+    onSuccess: (_, choice) => notify(choice === 'approve' ? (note ? '已记住，聊到相关话题时会参考。' : '已采用，原计划和记录保持不变。') :
       choice === 'undo' ? '已撤销这次记忆。' : candidate ? '不会采用这条建议。' : '已停用，历史记录会保留。'),
   })
   const disabled = action.isPending || action.isSuccess
   const Icon = meta?.through ? Clock3 : candidate ? Lightbulb : BookmarkCheck
   return <article className={'ew-preference' + (candidate ? ' proposed' : '')} aria-label={item.title}>
     <header><Icon size={16}/><span>{candidate ? meta?.origin === 'plan_edits' ? '来自计划调整' :
-      meta?.origin === 'explicit' ? '确认偏好' : '可能的习惯' : '已记住'}</span>
+      meta?.origin === 'explicit' ? '待确认' : '可能的习惯' : '已记住'}</span>
       <span>{item.title}</span></header>
     <h3>{item.summary}</h3>
     {meta?.through && <div className="ew-period">{meta.starts_on} 至 {meta.through} · 档案时区</div>}
@@ -66,12 +68,12 @@ export function PreferenceCard({ item, previous, notify, chat }: {
     <footer className="care-tools">
       {candidate ? <>
         <button disabled={disabled || !actionable} className="primary" onClick={() => action.mutate('approve')}>
-          {meta?.through ? '仅这段时间使用' : '以后就这样'}</button>
-        <button disabled={disabled} onClick={() => action.mutate('quarantine')}>不采用</button>
+          {meta?.through ? '仅这段时间使用' : note ? '记住' : '以后就这样'}</button>
+        <button disabled={disabled} className="care-quiet" onClick={() => action.mutate('quarantine')}>不采用</button>
       </> : <>
         {direct && <button disabled={disabled} onClick={() => action.mutate('undo')}><Undo2 size={14}/>撤销</button>}
         {(!direct || chat) && <button className="care-quiet" disabled={disabled}
-          onClick={() => action.mutate('quarantine')}>停用偏好</button>}
+          onClick={() => action.mutate('quarantine')}>{note ? '停用记忆' : '停用偏好'}</button>}
       </>}
     </footer>
   </article>

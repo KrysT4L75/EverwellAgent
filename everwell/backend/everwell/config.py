@@ -29,20 +29,25 @@ class Settings:
     memory_embedding_model: str = os.getenv("KORENEXT_MEMORY_EMBEDDING_MODEL", "")
     memory_embedding_base_url: str = os.getenv("KORENEXT_MEMORY_EMBEDDING_BASE_URL", "https://api.openai.com/v1")
     memory_embedding_api_key: str = os.getenv("KORENEXT_MEMORY_EMBEDDING_API_KEY", "")
+    memory_local_bge: bool = os.getenv("EVERWELL_LOCAL_BGE", "").strip().lower() in {"true", "1"}
+    memory_reranker_enabled: bool = os.getenv("EVERWELL_MEMORY_RERANK", "").strip().lower() in {"true", "1"}
+    memory_reranker_env: Path | None = (
+        Path(os.environ["EVERWELL_RERANKER_ENV"]).expanduser() if os.getenv("EVERWELL_RERANKER_ENV") else None
+    )
     search_provider: str = os.getenv("KORENEXT_SEARCH_PROVIDER", "auto")
     tavily_api_key: str = os.getenv("KORENEXT_TAVILY_API_KEY", "")
     http_allow_private_network: bool = os.getenv("KORENEXT_HTTP_ALLOW_PRIVATE_NETWORK", "false").lower() == "true"
     host: str = os.getenv("KORENEXT_HOST", "127.0.0.1")
-    port: int = int(os.getenv("EVERWELL_V02_PORT", "8766"))
-    data_dir: Path = _path("EVERWELL_V02_DATA_DIR", data_directory(Path.home()))
-    user_skills_dir: Path = _path("EVERWELL_V02_USER_SKILLS_DIR", data_dir / "skills")
-    workspace_dir: Path = _path("EVERWELL_V02_WORKSPACE_DIR", data_dir / "workspace")
+    port: int = int(os.getenv("EVERWELL_V03_PORT", "8767"))
+    data_dir: Path = _path("EVERWELL_V03_DATA_DIR", data_directory(Path.home()))
+    user_skills_dir: Path = _path("EVERWELL_V03_USER_SKILLS_DIR", data_dir / "skills")
+    workspace_dir: Path = _path("EVERWELL_V03_WORKSPACE_DIR", data_dir / "workspace")
     web_dir: Path | None = (
-        _path("EVERWELL_V02_WEB_DIR", ROOT / "web") if os.getenv("EVERWELL_V02_WEB_DIR", "").strip() else None
+        _path("EVERWELL_V03_WEB_DIR", ROOT / "web") if os.getenv("EVERWELL_V03_WEB_DIR", "").strip() else None
     )
     allowed_origins: tuple[str, ...] = tuple(
         origin.strip()
-        for origin in os.getenv("EVERWELL_V02_ALLOWED_ORIGINS", "http://localhost:8766,http://127.0.0.1:8766").split(",")
+        for origin in os.getenv("EVERWELL_V03_ALLOWED_ORIGINS", "http://localhost:8767,http://127.0.0.1:8767").split(",")
         if origin.strip()
     )
     computer_enabled: bool = os.getenv("KORENEXT_COMPUTER_ENABLED", "false").lower() == "true"

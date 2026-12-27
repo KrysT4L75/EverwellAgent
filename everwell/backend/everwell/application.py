@@ -9,12 +9,14 @@ import shutil
 import sys
 import tempfile
 from collections.abc import Awaitable, Callable
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
 
+from . import __version__
 from .agent import ModelClient, ToolExecutor
 from .checkpoint import CheckpointStore
 from .computer import ComputerClient
@@ -25,6 +27,8 @@ from .database import Database
 from .evidence import EvidenceStore
 from .mcp import McpManager, McpToolError
 from .memory import MemoryService
+from .memory_models import LocalBGE, configured_reranker
+from .memory_rules import conditional, declines_memory, note_window, source_text
 from .memory_search import OpenAIEmbeddingAdapter
 from .permissions import PermissionRuleStore
 from .run_insights import summarize_run_usage
@@ -86,7 +90,12 @@ class Application:
             )
             if self.settings.memory_embedding_model and self.settings.memory_embedding_api_key else None
         )
-        self.memory_service = MemoryService(self.db, embedding=embedding)
+        if self.settings.memory_local_bge and not self.settings.model_demo:
+            embedding = LocalBGE(Path(__file__).resolve().parents[1] / "runtime" / "bge-small-zh-v1.5")
+        self.memory_service = MemoryService(
+            self.db, catalog=Database(self.settings.data_dir / "memory-index.sqlite"),
+            embedding=embedding, reranker=configured_reranker(self.settings),
+        )
         self.task_service = TaskService(self.db)
         self.wiki_service = WikiService(self.db, self.settings.workspace_dir)
         self.evidence = EvidenceStore(self.db)
@@ -186,6 +195,7 @@ class Application:
             "artifact.list": self.artifact_list,
             "artifact.get": self.artifact_get,
             "memory.list": self.memory_list,
+            "memory.remote": self.memory_service.set_remote,
             "memory.propose": self.memory_propose,
             "memory.revise": self.memory_revise,
             "memory.approve": self.memory_approve,
@@ -243,7 +253,7 @@ class Application:
         )
         return {
             "name": "Everwell",
-            "version": "0.1.0",
+            "version": __version__,
             "provider": self.settings.provider,
             "model": self.settings.model,
             "database": str(self.settings.database),
@@ -627,6 +637,18 @@ class Application:
         await self._require_conversation(cid)
         await self._add_message(cid, {"role": "user", "content": content})
         run = await self._new_run(cid, content, mode)
+        if mode == "normal" and self.memory_service.direct_request(content):
+            proposal = await self.memory_service.propose_excerpt(run)
+            feedback = "已经记下这条内容，无需重复保存。" if proposal["status"] == "active" else (
+                "这条内容已在「工具与设置 → 记忆」中等你确认。" if proposal["source_ref"] != run["id"] else "要让我在今后的日常对话里参考这条内容吗？"
+            )
+            assistant = {"role": "assistant", "content": feedback, "tool_calls": []}
+            await self._add_message(cid, assistant)
+            run.update(status="completed", started_at=run["created_at"], updated_at=now(), completed_at=now(), stop_reason="completed")
+            await self._save_run(run)
+            result = {"run_id": run["id"], "final_message": assistant, "usage": {}, "steps": 0, "plan_task_id": None}
+            await self._event(run, "agent_completed", message=assistant, result=result)
+            return {"conversation_id": cid, "content": feedback, "run": run, "result": result, "plan_task_id": None}
         task = asyncio.create_task(self._execute_run(run))
         self.running[run["id"]] = task
         try:
@@ -685,12 +707,10 @@ class Application:
                 prepared_history = self._history_for_model(history)
                 base_system = self._system_prompt(run["mode"])
                 task_context = await self.task_service.active_context(run["conversation_id"], run_id=run["id"])
-                user_messages = [
-                    str(message.get("content") or "")[:300] for message in prepared_history
-                    if message.get("role") == "user"
-                ]
-                recent_user = (user_messages[:-1] if user_messages and user_messages[-1] == run["user_message"][:300] else user_messages)[-3:]
-                recall_query = "\n".join([run["user_message"][:1000], *recent_user, task_context[:500]])
+                # Recent messages and active tasks are already supplied separately.
+                # Do not turn an old query into a new hit or send it to a second provider.
+                local_memory = (not model_config.get("api_key") or bool(run.get("source"))
+                                or self.settings.model_demo or trial is not None)
                 decision = await self.context_manager.prepare(
                     conversation_id=run["conversation_id"],
                     history=prepared_history,
@@ -698,7 +718,7 @@ class Application:
                     model=str(model_config.get("model") or self.settings.model),
                     base_system=base_system,
                     core_memory=await self.memory_service.render_core(),
-                    memory_index=await self.memory_service.recall(recall_query),
+                    memory_index=await self.memory_service.recall(run["user_message"], local_only=local_memory),
                     wiki_index=await self.wiki_service.index(),
                     task_context=task_context,
                     skill_catalog=self._skill_catalog(await self._skills()),
@@ -1256,7 +1276,7 @@ class Application:
             config = await self._role_model_config("reflection")
             memories: list[dict[str, Any]] = []
             if (
-                config is not None
+                config is not None and config.get("api_key") and not self.settings.model_demo and not run.get("source")
                 and result.get("final_message", {}).get("content")
                 and self.memory_service.should_reflect(run["user_message"], result["final_message"]["content"])
             ):
@@ -1755,6 +1775,8 @@ class Application:
         )}
 
     async def memory_approve(self, params: dict[str, Any]) -> dict[str, Any]:
+        if params.get("decision") == "confirmed" and type(params.get("revision")) is int:
+            return {"memory": await self.memory_service.confirm(str(required(params, "memory_id")), params["revision"])}
         return {"memory": await self.memory_service.approve(
             str(required(params, "memory_id")), reviewer="local_user", checks=dict(required(params, "checks")),
         )}
@@ -1762,6 +1784,7 @@ class Application:
     async def memory_quarantine(self, params: dict[str, Any]) -> dict[str, Any]:
         return {"memory": await self.memory_service.quarantine(
             str(required(params, "memory_id")), reason=str(required(params, "reason")),
+            revision=params.get("revision"), expected_status=params.get("expected_status"),
         )}
 
     async def memory_history(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -1816,10 +1839,13 @@ class Application:
         return {"candidate": candidate}
 
     async def remember(self, *, title: str, summary: str, content: str, run_id: str | None = None) -> dict[str, Any]:
-        return await self.memory_service.create(
-            title=title, summary=summary, content=content, source_ref=run_id,
-            source_type="run" if run_id else "manual",
+        if not run_id:
+            return await self.memory_service.create(title=title, summary=summary, content=content)
+        # The legacy remember tool follows the same proposal / opt-out path as memory_create.
+        result = await self.tool_call(
+            "memory_create", {"title": title, "summary": summary, "content": content}, run_id=run_id, mode="normal",
         )
+        return result.get("candidate") or result["memory"]
 
     async def automation_list(self, params: dict[str, Any]) -> dict[str, Any]:
         rows = await self.db.fetchall("SELECT data_json FROM automations ORDER BY updated_at DESC")
@@ -2112,11 +2138,10 @@ class Application:
             )
             return {"messages": [dict(row) for row in rows], "offset": offset}
         if name == "memory_list":
-            data = await self.memory_service.list()
-            status = arguments.get("status")
-            if status in {"active", "archived", "candidates", "quarantined"}:
-                return {"memories": data[status], "core": data["core"]}
-            return data
+            # The management RPC may show rejected notes. The model cannot read them.
+            notes = await self.memory_service.search.usable()
+            return {"memories": [{k: m[k] for k in ("id", "title", "summary")} for m in notes.values()],
+                    "core": await self.memory_service.render_core()}
         if name == "wiki_search":
             return {"entries": await self.wiki_service.search(
                 str(required(arguments, "query")), limit=int(arguments.get("limit", 20)),
@@ -2136,30 +2161,44 @@ class Application:
         if name == "memory_read":
             try:
                 memory_id = str(required(arguments, "memory_id"))
-                memory = await self.memory_service.get(memory_id, touch=False)
+                if memory_id not in await self.memory_service.search.usable():
+                    raise ValueError("memory is not active")
+                memory = await self.memory_service.get(memory_id)
                 if memory["status"] != "active":
                     raise ValueError("memory is not active")
-                return {"memory": await self.memory_service.get(memory_id)}
+                return {"memory": {k: memory[k] for k in ("id", "title", "summary", "content")}}
             except KeyError as exc:
                 raise ValueError("memory not found") from exc
+        if name in {"memory_create", "memory_update", "core_memory_update"}:
+            text = run["user_message"]
+            if run.get("source") == "automation" or declines_memory(text):
+                raise ValueError("本轮不保存记忆")
+            quote = source_text(text, arguments.get("content") if len(text) > 600 else text)
+            if not quote:
+                raise ValueError("请给出可以核对的原话")
+            if (conditional(text) or note_window(text, date.today()) != ("", "")
+                    or (name == "memory_create" and self.memory_service.should_reflect(text, ""))):
+                note = await self.memory_service.propose_excerpt(run, reason="agent_tool")
+                if note["status"] == "quarantined":
+                    raise ValueError("本轮未新增记忆")
+                return {"candidate": note}
+            evidence = {"scope": "note", "origin": "agent_tool", "quote": quote, "conversation_id": conversation_id}
         if name == "memory_create":
-            memory = await self.memory_service.create(
-                title=str(required(arguments, "title")),
-                summary=str(required(arguments, "summary")),
-                content=str(required(arguments, "content")),
-                source_ref=run_id,
-                source_type="run",
+            memory = await self.memory_service.propose_note(
+                title=str(required(arguments, "title")), summary=str(required(arguments, "summary")),
+                content=str(required(arguments, "content")), run_id=run_id, reason="agent_tool", preference=evidence,
             )
+            if memory["status"] == "quarantined":
+                raise ValueError("本轮未新增记忆")
             return {"memory": memory}
         if name == "memory_update":
             memory_id = str(required(arguments, "memory_id"))
+            if memory_id not in await self.memory_service.search.usable():
+                raise ValueError("memory is not active")
             values = {key: arguments[key] for key in ("title", "summary", "content") if key in arguments}
-            values["source_ref"] = run_id
-            values["source_type"] = "run"
-            try:
-                return {"memory": await self.memory_service.update(memory_id, **values)}
-            except KeyError as exc:
-                raise ValueError("memory not found") from exc
+            return {"memory": await self.memory_service.update(
+                memory_id, source_ref=run_id, source_type="run", preference=evidence, **values,
+            )}
         if name == "memory_archive":
             try:
                 return {
@@ -2168,14 +2207,32 @@ class Application:
             except KeyError as exc:
                 raise ValueError("memory not found") from exc
         if name == "core_memory_update":
+            key = str(required(arguments, "key")).strip().lower().replace(" ", "_")[:80]
+            value = str(required(arguments, "value"))
+            if value not in text:
+                note = await self.memory_service.propose_excerpt(run, reason="agent_tool")
+                if note["status"] == "quarantined":
+                    raise ValueError("本轮未新增记忆")
+                return {"candidate": note}
+            previous = await self.memory_service._find_core_active(key)
+            pending = await self.memory_service._find_core_candidate(key)
+            if (previous and previous["content"] == value) or pending or any(
+                item.get("core_key") == key and item["content"] == value for item in await self.memory_service._items("quarantined")
+            ):
+                raise ValueError("本轮未新增记忆")
             candidate = await self.memory_service.create(
                 title=f"Core memory: {required(arguments, 'key')}", summary="Proposed core fact or preference",
-                content=str(required(arguments, "value")), core_key=str(arguments["key"]), source_ref=run_id,
-                source_type="run",
+                content=value, core_key=key, source_ref=run_id, supersedes_id=previous["id"] if previous else None,
+                source_type="run", preference={"quote": run["user_message"], "content": value, "scope": "core"},
             )
             return {"candidate": candidate}
         if name == "core_memory_remove":
-            return {"entries": await self.memory_service.remove_core(str(required(arguments, "key")))}
+            key = str(required(arguments, "key")).strip().lower().replace(" ", "_")
+            current = await self.memory_service._find_core_active(key)
+            if current:
+                await self.memory_service.archive(current["id"], "core_memory_remove")
+                return {"entries": await self.memory_service.core_entries()}
+            return {"entries": await self.memory_service.remove_core(key)}
         if name == "task_create":
             task = await self.task_service.create(
                 title=str(required(arguments, "title")),

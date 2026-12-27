@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from .care_preferences import SLOTS, TOPICS, has_time, record_topic, slot_in, with_slot
+from .care_preferences import SLOTS, TOPICS, Preference, has_time, record_topic, slot_in, with_slot
 from .care_reports import reading
 from .tasks import TaskService
 from .util import dumps, loads, now, uid
@@ -185,7 +185,7 @@ class CarePlans:
         return await self.update({"task_id": task["id"], "steps": [{"id": step["id"], "title": title}]},
                                  expected_steps=task["steps"], chosen_slot=params["slot"])
 
-    async def edit_patterns(self) -> list[tuple[str, str, list[dict]]]:
+    async def edit_patterns(self) -> list[tuple[Preference, list[dict]]]:
         """Two separate decisions for different dates. Only the latest edit of each step counts."""
         since = datetime.now(UTC) - timedelta(days=21)
         by_topic: dict[str, list[dict]] = {}
@@ -201,19 +201,36 @@ class CarePlans:
                 )
         patterns = []
         for topic, edits in by_topic.items():
-            edits.sort(key=lambda e: e["at"], reverse=True)
-            latest = edits[0]
-            for other in edits[1:]:
-                if other["slot"] != latest["slot"]:
-                    break
-                if other["date"] != latest["date"] and other["action"] != latest["action"]:
-                    patterns.append((topic, latest["slot"], [latest, other]))
-                    break
-        return sorted(patterns, key=lambda p: p[2][0]["at"], reverse=True)
+            # Never turn a pair of Tuesdays into an everyday default. Use the
+            # planned date, not the timestamp of the edit or a check-in.
+            daily = {}
+            for edit in sorted(edits, key=lambda e: e["at"], reverse=True):
+                daily.setdefault(edit["date"], edit)
+            days = list(daily.values())
+            by_weekday: dict[int, list[dict]] = {}
+            for edit in days:
+                index = date.fromisoformat(edit["date"]).weekday()
+                by_weekday.setdefault(index, []).append(edit)
+
+            def matches(pair: list[dict]) -> bool:
+                return len(pair) >= 2 and pair[0]["slot"] == pair[1]["slot"] and pair[0]["action"] != pair[1]["action"]
+
+            specific = [(index, pair[:2]) for index, pair in by_weekday.items() if matches(pair)]
+            if specific:
+                for index, pair in specific:
+                    slot = pair[0]["slot"]
+                    label = weekday(date.fromisoformat(pair[0]["date"]))
+                    pref = Preference("routine." + topic, f"{label}{slot}记录{TOPICS[topic]}", slot, weekday=index)
+                    patterns.append((pref, pair))
+            elif matches(days) and len({e["slot"] for e in days[:4]}) == 1:
+                slot = days[0]["slot"]
+                patterns.append((Preference("routine." + topic, f"{slot}记录{TOPICS[topic]}", slot), days[:2]))
+        return sorted(patterns, key=lambda p: p[1][0]["at"], reverse=True)
 
     async def verify_edits(self, meta: dict) -> bool:
-        return any(meta["scope"] == "routine." + topic and meta["slot"] == slot and meta["edits"] == edits
-                   and meta["content"] == f"{slot}记录{TOPICS[topic]}" for topic, slot, edits in await self.edit_patterns())
+        return any(meta.get("scope") == pref.scope and meta.get("slot") == pref.slot and meta.get("edits") == edits
+                   and meta.get("weekday") == pref.weekday and meta.get("content") == pref.content
+                   for pref, edits in await self.edit_patterns())
 
     async def create(self, arguments: dict, run: dict) -> dict:
         raw = arguments.get("steps")

@@ -42,8 +42,8 @@ def main() -> int:
             "HOME": tmp, "USERPROFILE": tmp, "TMPDIR": tmp, "TEMP": tmp, "TMP": tmp,
             "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ.get("PATH", ""),
             "PYTHONDONTWRITEBYTECODE": "1", "PYTHON_DOTENV_DISABLED": "1",
-            "EVERWELL_V02_DATA_DIR": str(Path(tmp) / "data"), "EVERWELL_V02_WORKSPACE_DIR": str(Path(tmp) / "workspace"),
-            "EVERWELL_V02_USER_SKILLS_DIR": str(Path(tmp) / "skills"),
+            "EVERWELL_V03_DATA_DIR": str(Path(tmp) / "data"), "EVERWELL_V03_WORKSPACE_DIR": str(Path(tmp) / "workspace"),
+            "EVERWELL_V03_USER_SKILLS_DIR": str(Path(tmp) / "skills"),
         }
         if os.name == "nt":
             env["SystemRoot"] = os.environ["SystemRoot"]

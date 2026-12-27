@@ -229,3 +229,25 @@ describe('personal preference cards', () => {
     expect(html).not.toContain('不采用')
   })
 })
+
+describe('open notes and scoped suggestions', () => {
+  const base: Candidate = { id: 'n', revision: 1, created_at: day, updated_at: day, title: '有条件的习惯',
+    access_count: 0, status: 'candidate', summary: '如果值夜班才在午休整理饮食', source_verified: true }
+  it('distinguishes a free note from a scheduling instruction', () => {
+    const note: Candidate = { ...base, preference: { scope: 'note', origin: 'model', quote: base.summary } }
+    const html = renderToStaticMarkup(<QueryClientProvider client={new QueryClient()}>
+      <PreferenceCard item={note} notify={() => undefined}/>
+    </QueryClientProvider>)
+    expect(html).toContain(base.summary)
+    expect(html).toContain('>记住<')
+    expect(html).not.toContain('以后就这样')
+    expect(html).not.toContain('checkbox')
+    expect(rationale(note)).toContain('对话参考')
+  })
+  it('names a weekday and both pieces of evidence', () => {
+    const text = rationale({ ...base, preference: { scope: 'routine.diet', origin: 'plan_edits', weekday: 1,
+      slot: '午休', edits: [{date:'2026-12-15',task_id:'t',step_id:'a'},{date:'2026-12-22',task_id:'t',step_id:'b'}] } })
+    expect(text).toContain('12-15、12-22')
+    expect(text).toContain('周二')
+  })
+})

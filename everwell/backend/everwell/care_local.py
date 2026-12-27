@@ -58,7 +58,7 @@ def local_history(history: list[dict]) -> list[dict]:
 
 def paths() -> tuple[Path, Path] | None:
     """Paths come exclusively from the local installation. RPC callers cannot set them."""
-    value = os.getenv("EVERWELL_V02_QWEN_HOME", "").strip()
+    value = os.getenv("EVERWELL_V03_QWEN_HOME", "").strip()
     if not value:
         try:
             value = (ROOT / "runtime/qwen-home.txt").read_text(encoding="utf-8-sig").strip()

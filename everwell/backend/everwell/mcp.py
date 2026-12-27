@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import __version__
 from .sandbox import SandboxSupervisor
 from .util import now
 
@@ -66,7 +67,7 @@ class McpProcess:
                 {
                     "protocolVersion": "2025-03-26",
                     "capabilities": {},
-                    "clientInfo": {"name": "everwell", "version": "0.1.0"},
+                    "clientInfo": {"name": "everwell", "version": __version__},
                 },
             )
             await self.notify("notifications/initialized", {})

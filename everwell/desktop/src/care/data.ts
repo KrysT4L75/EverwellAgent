@@ -9,12 +9,12 @@ export type Candidate = MemoryItem & {
   review?: { decision: 'explicit_request' | 'confirmed' | 'restored' },
   preference?: {
     scope: string, origin: 'explicit' | 'inferred' | 'model' | 'followup' | 'plan_edits', conversation_id?: string,
-    starts_on?: string, through?: string, quote?: string, slot?: string,
+    starts_on?: string, through?: string, quote?: string, slot?: string, weekday?: number | null,
     context?: { steps?: number, records?: number },
     edits?: { date: string, task_id: string, step_id: string }[],
   }
 }
-export type Preferences = { discovery?: boolean, candidates: Candidate[], active: Candidate[], superseded?: Candidate[] }
+export type Preferences = { retrieval?: import("../MemoryControls").Retrieval, discovery?: boolean, candidates: Candidate[], active: Candidate[], superseded?: Candidate[] }
 export type Guide = {
   id: string, title: string, summary: string, source: string, url: string, section: string, year: string | number
 }

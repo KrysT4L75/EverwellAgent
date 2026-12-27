@@ -235,7 +235,10 @@ export default function Records({ data, open, notify }: {
     <Load query={summary}/>
     {result && <>
       <p className="care-muted">{result.start_date}{!day && ' 至 ' + result.end_date} · {result.timezone}
-        {!day && '　按单位和测量场景分别统计。先算每天的均值，再对有记录的天数取平均。缺失日留空。'}</p>
+        </p>
+      {!day && result.groups.length > 0 && <details className="ew-stat-note"><summary>均值怎么算？</summary>
+        <p>按单位和测量场景分别统计。先算每天的均值，再对有记录的天数取平均。缺失日留空。</p>
+      </details>}
       {!day && result.groups.length > 0 && <div className="care-grid">
         {result.groups.map(group => <DailyTrend key={[group.metric, group.unit, group.context].join('/')} group={group}/>)}
       </div>}

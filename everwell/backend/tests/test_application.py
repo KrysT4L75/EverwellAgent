@@ -59,6 +59,7 @@ def test_rpc_contract_contains_expected_methods(app):
         "mcp.delete",
         "mcp.set_enabled",
         "memory.list",
+        "memory.remote",
         "memory.propose",
         "memory.revise",
         "memory.approve",

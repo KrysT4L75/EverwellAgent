@@ -114,7 +114,7 @@ TOOLS = [
         "type": "function",
         "function": {
             "name": "remember",
-            "description": "Store stable user information or reusable knowledge in long-term memory.",
+            "description": "Propose one long-term note for user confirmation. Preserve their exact conditions.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -179,13 +179,14 @@ TOOLS.extend(
         ),
         _definition(
             "memory_update",
-            "Update a long-term memory.",
+            "Propose a revision of an active note. The user must confirm it.",
             {"memory_id": {"type": "string"}, "title": {"type": "string"}, "summary": {"type": "string"}, "content": {"type": "string"}},
             ["memory_id"],
         ),
         _definition("memory_archive", "Archive a long-term memory.", {"memory_id": {"type": "string"}, "reason": {"type": "string"}}, ["memory_id"]),
         _definition(
-            "core_memory_update", "Set one stable core-memory entry.", {"key": {"type": "string"}, "value": {"type": "string"}}, ["key", "value"]
+            "core_memory_update", "Propose a stable user quote for confirmation.",
+            {"key": {"type": "string"}, "value": {"type": "string"}}, ["key", "value"]
         ),
         _definition("core_memory_remove", "Remove one core-memory entry.", {"key": {"type": "string"}}, ["key"]),
         _definition(
@@ -1188,11 +1189,9 @@ class ToolExecutor:
             "automation_resume",
             "automation_cancel",
         }:
+            # Proposals have no effect until the user confirms the specific revision.
             if name in {
-                "memory_create",
-                "memory_update",
                 "memory_archive",
-                "core_memory_update",
                 "core_memory_remove",
                 "automation_create",
                 "automation_pause",

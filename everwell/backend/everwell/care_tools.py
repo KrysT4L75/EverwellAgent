@@ -54,8 +54,9 @@ _TOOLS = [
     _definition("task_update", "仅更新目标日期的现有步骤。改时段传原 id 和带原日期的新 title，打卡传 id、status、result。", {
         **_TASK, "steps": _CHANGES,
     }, ["task_id", "steps"]),
-    _definition("core_memory_update", "提交用户原话中的一项个人偏好。记录时段用 routine。只按实际返回状态说明是否生效。", {
-        "key": {"type": "string", "enum": ["routine", "diet", "activity", "communication"]}, "value": _STR,
+    _definition("core_memory_update", "提交用户原话中的一项个人偏好。记录时段用 routine，含条件或其他习惯用 note 并引用本人原话。"
+                "只按实际返回状态说明是否生效。", {
+        "key": {"type": "string", "enum": ["routine", "diet", "activity", "communication", "note"]}, "value": _STR,
     }, ["key", "value"]),
     _definition("care_profile_update", "仅本人明确要求建档/改档时提交。数组是更新后的完整字段，需确认。", {
         "conditions": _TEXTS, "goals": _TEXTS, "notes": _STR, "timezone": _STR,

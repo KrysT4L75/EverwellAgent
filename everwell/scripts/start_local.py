@@ -17,12 +17,17 @@ HOST = "127.0.0.1"
 
 async def serve(args, demo_dir: Path | None = None) -> None:
     import uvicorn
+
     from everwell.application import Application
     from everwell.care import BASE_URL, MODEL
     from everwell.care_knowledge import list_sources
     from everwell.config import Settings
     from everwell.server import create_app
 
+    if args.port is None:
+        args.port = 0 if args.model_demo else Settings.port
+    if not 0 <= args.port <= 65535:
+        raise SystemExit("无效的端口")
     web = ROOT / "desktop/dist"
     if not (web / "index.html").is_file():
         raise SystemExit("缺少本地界面，请从仓库根目录运行 ./start.command。")
@@ -37,7 +42,9 @@ async def serve(args, demo_dir: Path | None = None) -> None:
         print(f"本机组件可用 · {MODEL} · {len(list_sources())} 个资料来源")
         return
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows SO_REUSEADDR can take over an already running local service.
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", socket.SO_REUSEADDR)
+        sock.setsockopt(socket.SOL_SOCKET, exclusive, 1)
         try:
             sock.bind((HOST, args.port))
             sock.listen(128)
@@ -85,17 +92,13 @@ def main():
     parser.add_argument("--model-demo", action="store_true", help="使用临时演示档案和空闲端口，打开本机测量模型")
     parser.add_argument("--port", type=int)
     args = parser.parse_args()
-    if args.port is None:
-        args.port = 0 if args.model_demo else 8766
-    if not 0 <= args.port <= 65535:
-        parser.error("无效的端口")
     os.umask(0o077)
     sys.path.insert(0, str(ROOT / "backend"))
     if args.computer:
         os.environ["KORENEXT_COMPUTER_ENABLED"] = "true"
     try:
         if args.model_demo:
-            with tempfile.TemporaryDirectory(prefix="everwell-v02-demo-") as tmp:
+            with tempfile.TemporaryDirectory(prefix="everwell-v03-demo-") as tmp:
                 asyncio.run(serve(args, Path(tmp)))
         else:
             asyncio.run(serve(args))

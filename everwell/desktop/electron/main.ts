@@ -1,12 +1,12 @@
 import { app, BrowserWindow, Notification, ipcMain, shell } from 'electron'
 import path from 'node:path'
 
-app.setName('Everwell 0.2.0')
-app.setPath('userData', path.join(app.getPath('appData'), 'Everwell-v0.2.0'))
+app.setName('Everwell 0.3.0')
+app.setPath('userData', path.join(app.getPath('appData'), 'Everwell-v0.3.0'))
 let approvalWindow: BrowserWindow | null = null
 
 function surfaceUrl(hash = '') {
-  const developmentUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://127.0.0.1:5174' : '')
+  const developmentUrl = process.env.VITE_DEV_SERVER_URL || (!app.isPackaged ? 'http://127.0.0.1:5175' : '')
   return developmentUrl ? `${developmentUrl}${hash}` : ''
 }
 

@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, ShieldCheck } from 'lucide-react'
 import { careRpc as rpc } from '../rpc'
+import { MemoryRetrieval } from '../MemoryControls'
 import { PreferenceCard } from './PreferenceCard'
 import { Load, privacy, Problem } from './Common'
 import { type ModelConfig, type Notify,
@@ -39,7 +40,7 @@ function ProfileForm({ current, notify, go, dirty }: {
   const zones = [...new Set(['Asia/Shanghai', 'Asia/Hong_Kong', 'Asia/Taipei', 'UTC',
     Intl.DateTimeFormat().resolvedOptions().timeZone, current.timezone])]
   return <section className="care-panel">
-    <h2>我的档案</h2><p className="care-muted">只填写你希望助手参考的信息，后续可以随时修改。{privacy}</p>
+    <h2>我的档案</h2><p className="care-muted">仅填写希望助手参考的信息。{privacy}</p>
     <form onChange={() => dirty(true)} onSubmit={e => {
       e.preventDefault()
       if (!save.isPending) save.mutate()
@@ -71,34 +72,35 @@ export default function ProfilePage({ data, notify, go, dirty, chat }: {
   data: CareData, notify: Notify, go(page: Page): void, dirty(value: boolean): void, chat: OpenChat
 }) {
   const preferences = data.preferences.data
+  const [pending, setPending] = useState<boolean>()
   const discovery = useMutation({
     mutationFn: (enabled: boolean) => rpc.call('care.preferences.discovery', { enabled }),
     onSuccess: () => data.preferences.refetch(),
+    onSettled: () => setPending(undefined),
   })
   return <div className="care-grid care-profile-grid">
-    <div><Load query={data.profile}/>{data.profile.data &&
-      <ProfileForm current={data.profile.data} {...{ go, notify, dirty }}/>}</div>
-    <section className="care-panel">
-      <h2>自动发现偏好</h2>
-      <p className="care-muted">从健康对话和你调整的计划中寻找习惯。遇到不明确的表达，可能额外调用一次模型。关闭后仍可主动要求记住。</p>
-      {preferences && <button disabled={discovery.isPending} aria-pressed={preferences.discovery}
-        onClick={() => discovery.mutate(!preferences.discovery)}>
-        {preferences.discovery ? '关闭自动发现' : '开启自动发现'}</button>}
-      <Problem error={discovery.error}/>
-      <h2>待确认的偏好</h2><p className="care-muted">你可以在这里或原对话里选择。调整偏好会保留原计划和历史记录。</p>
+    <section className="care-panel ew-memory-list">
       <Load query={data.preferences}/>
-      {preferences?.candidates.map(item => <PreferenceCard key={item.id + item.revision + item.status} {...{ item, notify, chat }}
-        previous={preferences.active.find(p => p.id === item.supersedes_id)}/>)}
-      {preferences && !preferences.candidates.length && <p>暂无待确认内容。</p>}
-      <h2>已启用的偏好</h2>
-      <p className="care-muted">明确要求的简单交流习惯会直接记住。临时偏好到期后恢复长期设置。</p>
+      {!!preferences?.candidates.length && <>
+        {preferences.candidates.map(item => <PreferenceCard key={item.id + item.revision + item.status} {...{ item, notify, chat }}
+          previous={preferences.active.find(p => p.id === item.supersedes_id)}/>)}
+      </>}
+      <label className="care-check ew-discovery">
+        <input type="checkbox" checked={pending ?? !!preferences?.discovery} disabled={!preferences || discovery.isPending}
+          onChange={e => { setPending(e.target.checked); discovery.mutate(e.target.checked) }}/>自动发现偏好
+      </label>
+      <p className="care-muted">从对话和计划调整中发现习惯，先问过你再采用。有时会多调用一次模型。关闭后仍可直接说「请记住」。</p>
+      <Problem error={discovery.error}/>
+      <h2>已记住{preferences ? ' · ' + preferences.active.length : ''}</h2>
       {preferences?.active.map(item => <PreferenceCard key={item.id + item.revision + item.status} {...{ item, notify, chat }}/>)}
-      {preferences && !preferences.active.length && <p className="care-muted">暂无已启用偏好。</p>}
+      {preferences && !preferences.active.length && <p className="care-muted">可以告诉我你喜欢怎样的回复，或什么时候方便整理记录。</p>}
       {!!preferences?.superseded?.length && <details className="care-disclosure">
         <summary>已替换的版本</summary>
         {preferences.superseded.map(item => <p key={item.id}>{item.title} · {item.summary}（第 {item.revision} 版）</p>)}
       </details>}
     </section>
+    <div><Load query={data.profile}/>{data.profile.data &&
+      <ProfileForm current={data.profile.data} {...{ go, notify, dirty }}/>}</div>
   </div>
 }
 
@@ -148,13 +150,14 @@ export function ModelSettings({ data, notify, dirty }: { data: CareData, notify:
     <section className="care-panel">
       <header className="care-line"><h2>本机 Qwen3.5-4B</h2>
         <span className="care-tag">{data.localModel.data?.available ? '已找到模型' : '未配置'}</span></header>
-      <p>使用第三版 replay_ce 微调权重。选择「健康对话」后，可在输入框下方切换模型。首次使用时加载，空闲 5 分钟后自动释放显存。</p>
+      <p>使用第三版 replay_ce 微调权重。在「健康对话」下方切换模型，首次使用时加载，空闲 5 分钟后释放显存。</p>
       <p>本机模式只处理体重、血压、血糖记录。选择「按任务分配」时，其他健康请求使用 DeepSeek。已有记录仍可由健康工具按需读取。</p>
-      {!data.localModel.data?.available && <p className="care-muted">请按项目说明设置 EVERWELL_V02_QWEN_HOME，重启本机服务。</p>}
+      {!data.localModel.data?.available && <p className="care-muted">请按项目说明设置 EVERWELL_V03_QWEN_HOME，重启本机服务。</p>}
     </section>
+    <section className="care-panel"><MemoryRetrieval value={data.preferences.data?.retrieval} care/></section>
     <section className="care-panel"><h2><ShieldCheck size={19}/>数据与使用范围</h2>
       <p>{privacy}</p>
-      <p>离线可填写档案、管理指标、试用快速计划和常见偏好。自由对话需要联网。遇到含义不明确的个人习惯时，助手可能额外请模型判断一次，费用按用量收取。推断出的偏好需要你确认。</p>
+      <p>离线可管理档案、指标、计划和明确的记忆请求。自由对话需要联网，费用按模型用量收取。</p>
       <p>本工具用于日常记录和健康教育，不能代替医生诊断或调整处方。</p>
     </section>
   </div>

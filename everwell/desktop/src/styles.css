@@ -49,3 +49,69 @@ button:focus-visible,.button:focus-visible,input:focus-visible,textarea:focus-vi
 .general-label { color:#485872; margin-bottom:12px; white-space:nowrap; font-size:11px; }
 .sidebar .general-switch { background:#e0f1ec; color:#13695e; padding:7px 4px; display:flex; flex-direction:column; white-space:nowrap; border:0; width:100%; margin:10px 0; font-size:11px; }
 .app-shell .host-dot { min-height:9px; }
+
+/* Align the tools and settings pages with the conversation workspace. */
+.app-shell {
+  --ink: #23262b;
+  --muted: #626972;
+  --surface: #fff;
+  --line: #e5e7e9;
+  --accent: #305c54;
+  --accent-soft: #eef2f1;
+  background: var(--surface);
+  color: var(--ink);
+  backdrop-filter: none;
+}
+.app-shell .sidebar { background: #f7f8f8; }
+.app-shell .sidebar nav button { color: var(--muted); }
+.app-shell .general-label { color: var(--muted); }
+.app-shell .sidebar .general-switch, .app-shell .sidebar nav button.active { background: #e8ebea; color: var(--ink); }
+.app-shell .sidebar .brand { box-shadow: none; background: var(--ink); color: var(--surface); }
+.app-shell .page-head { background: transparent; }
+.app-shell .page-body { overflow-wrap: anywhere; }
+.app-shell :is(.card,.settings-section,.approval,.observation,.memory-card,.knowledge-review) {
+  background: transparent; box-shadow: none; padding: 16px 0; border: none; border-bottom: 1px solid var(--line); border-radius: 0;
+}
+.app-shell :is(.card-grid,.settings-grid,.memory-layout,.extension-columns) { column-gap: 30px; }
+.app-shell :is(.card-grid,.settings-grid,.memory-layout,.extension-columns,.form-grid) > * { min-width: 0; }
+.app-shell :is(.card h3, .memory-card h3, .extension-columns h3) { font-size: 16px; }
+.app-shell .mini-form { background: transparent; padding: 0; }
+.app-shell :is(.mini-form,.form-grid) :is(input,select,textarea) {
+  background: var(--surface); border-color: #d5d9dc; min-width: 0; font-size: 14px;
+}
+.app-shell .status { font-size: 12px; margin: 0; background: none; padding: 0; border-radius: 0; }
+.app-shell .status:is(.completed,.active,.enabled,.approved,.available) { color: var(--accent); }
+.app-shell .status:is(.running,.starting,.pending) { color: #785e29; }
+.app-shell .memory-tabs button, .app-shell .provider-tabs button { background: none; border: 0; border-radius: 0; border-bottom: 2px solid transparent; }
+.app-shell .memory-tabs button[aria-pressed=true], .app-shell .provider-tabs button.active {
+  border-bottom-color: var(--accent); color: var(--ink); font-weight: 600;
+}
+.app-shell .general-note { max-width: 100%; }
+.general-note small { display: block; color: var(--muted); font-size: 13px; margin: 6px 0; }
+.app-shell .general-note button.care-quiet { background: transparent; border: 0; color: var(--muted); }
+.app-shell .memory-retrieval { margin-block: 24px; padding-block: 15px; border-top: 1px solid var(--line); }
+.app-shell .core-entries > div { background: transparent; border-radius: 0; padding: 8px 0; }
+.app-shell .empty { min-height: 140px; color: var(--muted); }
+.app-shell .empty svg { color: var(--muted); }
+.app-shell .empty h3 { color: var(--ink); }
+@media (max-width: 870px) {
+  .app-shell :is(.settings-grid,.memory-layout,.extension-columns,.computer-grid) { grid-template-columns: minmax(0,1fr); }
+  .app-shell .page-head { height: auto; min-height: 68px; }
+  .app-shell .page-head p { line-height: 1.5; }
+  .app-shell :is(.row-actions,.provider-tabs,.import-row,.inline-actions,.page-head,.card-actions) { flex-wrap: wrap; }
+}
+@media (max-width: 560px) {
+  .app-shell .role-row { grid-template-columns: auto minmax(0, 1fr); gap: 8px 20px; padding-block: 12px; }
+  .app-shell .role-row > span { grid-column: 1 / -1; min-width: 0; }
+  .app-shell .role-override { grid-template-columns: minmax(0, 1fr); }
+  .app-shell .role-override :is(input,select) { min-width: 0; width: 100%; }
+}
+@media (prefers-color-scheme:dark) {
+  .app-shell { --ink: #e8eceb; --muted: #abb3b7; --line: #343a3d; --accent: #b3d7ca; --accent-soft: #293431; --surface: #181d20; }
+  .app-shell .sidebar { background: #1d2326; }
+  .app-shell .sidebar .general-switch, .app-shell .sidebar nav button.active { background: #313b3a; }
+  .app-shell .primary { color: #172721; }
+  .app-shell :is(.mini-form,.form-grid) :is(input,select,textarea) { border-color: #404a4c; }
+  .app-shell .status:is(.running,.starting,.pending) { color: #e5c592; }
+  .app-shell .knowledge-review pre { background: #20272b; }
+}

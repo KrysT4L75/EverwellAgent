@@ -179,7 +179,7 @@ def test_source_install_preserves_existing_data_without_creating_empty_databases
     from everwell import data_directory
 
     fresh = data_directory(tmp_path)
-    assert fresh == tmp_path / ".everwell-v0.2.0"
+    assert fresh == tmp_path / ".everwell-v0.3.0"
     assert replace(isolated, data_dir=fresh).database == fresh / "everwell.db"
     old = tmp_path / ".koreagent-next"
     (old / "care").mkdir(parents=True)
@@ -380,13 +380,13 @@ def test_origin_policy_on_both_routes(isolated, web):
         for route in ("/rpc", "/rpc/care"):
             rejected = ["https://untrusted.example", "null", "http://127.0.0.1:5173"]
             if web:
-                rejected.extend(["http://127.0.0.1:5174", "file://"])
+                rejected.extend(["http://127.0.0.1:5175", "file://"])
             for origin in rejected:
                 with pytest.raises(WebSocketDisconnect) as denial:
                     with client.websocket_connect(route, headers={"host": "localhost:8765", "origin": origin}):
                         pytest.fail("Untrusted browser origin was accepted")
                 assert denial.value.code == 1008
-            accepted = ["http://localhost:8765"] if web else ["http://127.0.0.1:5174", "file://"]
+            accepted = ["http://localhost:8765"] if web else ["http://127.0.0.1:5175", "file://"]
             for origin in accepted:
                 with client.websocket_connect(route, headers={"host": "localhost:8765", "origin": origin}) as ws:
                     assert Rpc(ws).call("conversation.list")["conversations"] == []
