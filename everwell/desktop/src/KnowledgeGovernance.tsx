@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { rpc } from './rpc'
 import SkillExperiment from './SkillExperiment'
+import { GeneralMemoryRow, type GeneralMemory } from './MemoryControls'
 
 const checkLabels = {
   relevance: '与当前项目或用户长期偏好相关',
@@ -14,20 +15,20 @@ type CheckKey = keyof typeof checkLabels
 type Checks = Record<CheckKey, boolean>
 const emptyChecks = (): Checks => ({ relevance: false, source: false, applicability: false, sensitive_information: false, prompt_injection: false })
 
-// 知识、记忆和 Skill 共用审核门槛：来源、适用范围及风险项都需要确认。
-function Review({ item, kind, refresh }: { item: any; kind: 'wiki'|'memory'|'skill'; refresh(): unknown }) {
+// Wiki 与技能保留原有核查，个人记忆由用户直接确认当前版本。
+function Review({ item, kind, refresh }: { item: any; kind: 'wiki'|'skill'; refresh(): unknown }) {
   const [checks, setChecks] = useState<Checks>(emptyChecks)
   const [reason, setReason] = useState('')
   const safe = !Object.values(item.risk_flags || {}).some(Boolean)
   const approve = useMutation({
     mutationFn: () => rpc.call(kind === 'skill' ? 'skill_candidate.review' : `${kind}.approve`, {
-      [kind === 'skill' ? 'candidate_id' : kind === 'wiki' ? 'entry_id' : 'memory_id']: item.id, checks,
+      [kind === 'skill' ? 'candidate_id' : 'entry_id']: item.id, checks,
     }),
     onSuccess: refresh,
   })
   const quarantine = useMutation({
     mutationFn: () => rpc.call(kind === 'skill' ? 'skill_candidate.quarantine' : `${kind}.quarantine`, {
-      [kind === 'skill' ? 'candidate_id' : kind === 'wiki' ? 'entry_id' : 'memory_id']: item.id, reason,
+      [kind === 'skill' ? 'candidate_id' : 'entry_id']: item.id, reason,
     }),
     onSuccess: refresh,
   })
@@ -90,7 +91,7 @@ function TaskSpecEditor({ task, refresh }: { task: any; refresh(): unknown }) {
 
 export default function KnowledgeGovernance({ skills, installedSkills, refreshSkills }: { skills: any[]; installedSkills: any[]; refreshSkills(): unknown }) {
   const wiki = useQuery({ queryKey: ['wiki-governance'], queryFn: () => rpc.call<{entries: any[]}>('wiki.list', {}).then(value => value.entries) })
-  const memory = useQuery({ queryKey: ['memory-governance'], queryFn: () => rpc.call<any>('memory.list', {}) })
+  const memory = useQuery({ queryKey: ['memory'], queryFn: () => rpc.call<GeneralMemory>('memory.list', {}) })
   const tasks = useQuery({ queryKey: ['task-specs'], queryFn: () => rpc.call<{tasks: any[]}>('task.list', {limit: 100}).then(value => value.tasks) })
   const [draft, setDraft] = useState({ title: '', summary: '', content: '', source_type: 'manual', source_ref: '', applicability: '', supersedes_id: '' })
   const [memoryDraft, setMemoryDraft] = useState({ id: '', title: '', summary: '', content: '', source_ref: '', applicability: 'user' })
@@ -103,7 +104,7 @@ export default function KnowledgeGovernance({ skills, installedSkills, refreshSk
     onSuccess: () => { setMemoryDraft({ id: '', title: '', summary: '', content: '', source_ref: '', applicability: 'user' }); memory.refetch() },
   })
   const refresh = () => { void wiki.refetch(); void memory.refetch(); refreshSkills() }
-  return <><h2>知识审核</h2><p className="field-note">候选内容只会在人工核对后进入运行上下文。自动检查只能提示明显风险，来源和事实仍需人工判断。</p>
+  return <><h2>知识审核</h2><p className="field-note">个人记忆确认后生效。项目资料和技能请先核对来源与适用范围。</p>
     <div className="extension-columns"><div><h3>项目 Wiki</h3>
       <div className="mini-form">
         <input placeholder="标题" value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })}/>
@@ -128,8 +129,8 @@ export default function KnowledgeGovernance({ skills, installedSkills, refreshSk
         <button disabled={!memoryDraft.title || !memoryDraft.summary || !memoryDraft.content || !memoryDraft.source_ref || proposeMemory.isPending} onClick={() => proposeMemory.mutate()}>提交记忆候选</button>
         {proposeMemory.error && <p className="form-error">{String(proposeMemory.error)}</p>}
       </div>
-      {memory.data?.candidates?.map((item: any) => <Review item={item} kind="memory" refresh={refresh} key={item.id}/>)}
-      {[...(memory.data?.active || []), ...(memory.data?.quarantined || [])].map((item: any) => <div key={item.id}><Review item={item} kind="memory" refresh={refresh}/><button onClick={() => setMemoryDraft({ id: item.id, title: item.title, summary: item.summary, content: item.content, source_ref: 'user_revision', applicability: item.applicability || 'user' })}>修订为新版本</button></div>)}
+      {memory.data?.candidates?.map((item: any) => <GeneralMemoryRow item={item} key={item.id + item.revision}/>)}
+      {[...(memory.data?.active || []), ...(memory.data?.quarantined || [])].map((item: any) => <div key={item.id}><GeneralMemoryRow item={item} key={item.id + item.revision + item.status}/><button onClick={() => setMemoryDraft({ id: item.id, title: item.title, summary: item.summary, content: item.content, source_ref: 'user_revision', applicability: item.applicability || 'user' })}>修订为新版本</button></div>)}
       <h3>Skill 候选</h3>
       {skills.map(item => <Review key={item.id} item={item} kind="skill" refresh={refresh}/>)}
       <SkillExperiment candidates={skills} installed={installedSkills} refresh={refreshSkills} labels={checkLabels}/>

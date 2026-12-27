@@ -21,7 +21,8 @@ function PreferencesView() {
   const info = useQuery({ queryKey: ['system'], queryFn: () => rpc.call<any>('system.info') })
   const settings = useQuery({ queryKey: ['model-settings'], queryFn: () => rpc.call<any>('model_settings.get') })
   const extensions = useQuery({ queryKey: ['extensions'], queryFn: () => rpc.call<any>('extension.list') })
-  const [provider, setProvider] = useState('openai')
+  const [selection, setProvider] = useState('')
+  const provider = selection || settings.data?.default_provider || 'openai'
   const current = useMemo(() => settings.data?.providers?.find((p: any) => p.provider === provider), [settings.data, provider])
   const [draft, setDraft] = useState<any>({})
   const [roles, setRoles] = useState<any>({})
@@ -43,10 +44,10 @@ function PreferencesView() {
   return <section className="page">
     <header className="page-head"><div><h1>设置</h1><p>配置模型服务、运行环境和扩展能力。</p></div></header>
     <div className="page-body"><div className="settings-grid">
-      <section className="settings-section"><div className="section-heading"><h2>Host</h2>{settings.data?.restart_required&&<Status value="restart_required"/>}</div><dl>
+      <section className="settings-section"><div className="section-heading"><h2>本机服务</h2>{settings.data?.restart_required&&<Status value="restart_required"/>}</div><dl>
         <dt>版本</dt><dd>{info.data?.version}</dd><dt>数据库</dt><dd className="mono">{info.data?.database}</dd>
         <dt>工作区</dt><dd className="mono">{info.data?.workspace}</dd><dt>RPC 方法</dt><dd>{info.data?.rpc_methods?.length || 0}</dd>
-        <dt>工作区沙箱</dt><dd>{info.data?.execution_capabilities?.workspace_sandbox==='unavailable'?'不可用：Shell 与默认 MCP 将拒绝启动':info.data?.execution_capabilities?.workspace_sandbox||'未知'}</dd>
+        <dt>工作区沙箱</dt><dd>{info.data?.execution_capabilities?.workspace_sandbox==='unavailable'?'不可用，无法启动 Shell 和默认 MCP':info.data?.execution_capabilities?.workspace_sandbox||'未知'}</dd>
       </dl>{info.data?.legacy_permission_rules_needing_review>0&&<p className="field-note">有 {info.data.legacy_permission_rules_needing_review} 条旧授权规则已停用；再次执行相应操作时需要重新审批。</p>}{settings.data?.restart_required&&<div className="restart-panel"><p>扩展配置已改变，需要重启 Host 内部服务才能生效。</p><button disabled={!settings.data?.can_restart||restart.isPending} onClick={()=>restart.mutate()}><RotateCcw size={14}/>{restart.isPending?'重启中':'安全重启服务'}</button>{!settings.data?.can_restart&&<small>有运行中的任务，完成或中断后才能重启。</small>}</div>}{restart.error&&<p className="form-error">{String(restart.error)}</p>}</section>
       <section className="settings-section"><h2>模型</h2>
         <div className="provider-tabs">{settings.data?.providers.map((p: any) => <button className={provider === p.provider ? 'active' : ''} key={p.provider} onClick={() => setProvider(p.provider)}>{p.label}</button>)}</div>

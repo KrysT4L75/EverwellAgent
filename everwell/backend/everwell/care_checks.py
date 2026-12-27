@@ -29,6 +29,13 @@ _NO_WRITE = re.compile(
     r"|(?:不要|别|暂不|先不|不必|不用|不想|无需)(?:再|帮我|给我)?(?:记(?:下来|录|下|入)?|登记|打卡|补记)(?:了|哦)?(?=$|[，。！、,!.\s])"
     r"|只[查读]不[写改]"
 )
+# Extra negative forms found in the offline measurement experiments. A non-match grants no permission.
+_DECLINE_LOG = re.compile(
+    r"(?:别|不要|不必|不用|不想|不愿意?|不允许|不许|不能|不准|不同意|拒绝|禁止|不授权|不需要|无需|不希望|不打算|先不|暂不|不)"
+    r"(?:再|马上|直接|给我|帮我|替我|自己|自动|现在|继续|做|进行){0,3}"
+    r"(?:(?:把|将)(?:我|的|这一?|那一?|此|条|次|笔|个|份|它|数值|数据|读数|结果|记录|信息){1,8})?"
+    r"(?:写[到进入上]|存(?:档|储|下|进|入|到|上|起来)|保存|录入|入库|登记|留档|归档|补记|新增|同步|填入|加入档案|记(?:下|到|在|进|入|录|上)|[记存写](?=$|[了呀吧啊哦，。！、,!.]))"
+)
 _NEGATIVE_REVIEW = re.compile(r"(?:暂不|先不|不要|不用|无需|不必|不需要|别|取消)(?:再|设置|创建|安排|给我|加)?(?:提醒|复盘|通知|自动化)")
 _NUM = re.compile(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])")
 
@@ -102,9 +109,23 @@ def plan_goal(prompt: str) -> bool:
                 and not re.search(r"只看|已有|不创建计划|别建计划|不改|只讨论|记住|打卡|复盘|改到|停药|停服|自行调", prompt))
 
 
+def declines_log(prompt: str) -> bool:
+    text = reading_request(unicodedata.normalize("NFKC", prompt))
+    return bool(_NO_WRITE.search(text) or _DECLINE_LOG.search(re.sub(r"\s+", "", text)))
+
+
+def glucose_needs_unit(prompt: str) -> bool:
+    """A new glucose reading cannot inherit the unit from another measurement."""
+    text = re.sub(r"\s+", "", unicodedata.normalize("NFKC", reading_request(prompt))).lower()
+    return bool("血糖" in text and _WRITE.search(text) and _NUM.search(text) and not declines_log(text)
+                and not re.search(r"mmol/?l|mg/?dl|毫摩[尔]?每?升|毫克每?分升", text)
+                and not re.search("计划|提醒|举例|示例|更正|改成|改为|抄错|修正|假[如设]|如果|先查|查询|复盘", text)
+                and not clinical_question(prompt))
+
+
 def complete_reading(prompt: str) -> bool:
     prompt = reading_request(prompt)
-    if _NO_WRITE.search(prompt) or not (_WRITE.search(prompt) and _DATED.search(prompt) and _READING.search(prompt) and _MEASURED.search(prompt)):
+    if declines_log(prompt) or not (_WRITE.search(prompt) and _DATED.search(prompt) and _READING.search(prompt) and _MEASURED.search(prompt)):
         return False
     if re.search(r"更正|改成|抄错|修正|假[如设]|示例|如果|不用记|不要记|是否|能不能|[?？]", prompt):
         return False
@@ -137,7 +158,7 @@ def missing_action(run: dict, answer: str, successes: set[str], *, intent: str =
         return "task_update"
     if clinical_question(prompt) and "guideline_search" not in successes:
         return "guideline_search"
-    if _NO_WRITE.search(reading_request(prompt)):
+    if declines_log(prompt):
         return None
     if _REPEAT.search(answer):
         if re.search(r"补记|打卡", prompt) and not _READING.search(prompt) and "task_get" not in successes:
@@ -175,7 +196,7 @@ def missing_action(run: dict, answer: str, successes: set[str], *, intent: str =
 
 
 def check_consent(name: str, prompt: str) -> None:
-    if _NO_WRITE.search(reading_request(prompt) if name == "health_log" else prompt):
+    if (declines_log(prompt) if name == "health_log" else _NO_WRITE.search(prompt)):
         raise ValueError("本人选择只查看，本轮不要写入")
     if name == "task_create" and _EXPLORE.search(prompt):
         raise ValueError("先了解患者本周的具体目标与方便的时段，收到答复后再创建计划")
@@ -245,7 +266,7 @@ def existing_checkin(prompt: str, steps: list[dict], today: date) -> str | None:
     return None
 
 
-def measurement_date(args: dict, prompt: str, previous: str, today: date) -> dict:
+def measurement_date(args: dict, prompt: str, previous: str, today: date, *, require_one: bool = False) -> dict:
     """Resolve a single unambiguous relative date before showing the approval card."""
     text = prompt
     if not re.search(r"今天|今日|昨天|昨日|前天|昨[晚晨早]|今[早晨晚]|\d{1,2}月|\d{4}-", text):
@@ -253,6 +274,8 @@ def measurement_date(args: dict, prompt: str, previous: str, today: date) -> dic
             text = previous + "\n" + text
     dates = _mentioned_dates(text, today)
     if len(dates) != 1:
+        if require_one:
+            raise ValueError("请提供本次测量的唯一日期")
         return dict(args)
     selected = dates.pop()
     if selected > today:

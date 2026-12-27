@@ -10,6 +10,19 @@ from typing import Any
 
 import aiosqlite
 
+MEMORY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS memories(
+ id TEXT PRIMARY KEY, data_json TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+ id UNINDEXED, title, summary, content, tokenize='trigram'
+);
+CREATE TABLE IF NOT EXISTS memory_vectors(
+ id TEXT PRIMARY KEY, model TEXT NOT NULL, content_hash TEXT NOT NULL, vector_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memories_workspace_status ON memories(json_extract(data_json, '$.workspace'),status);
+"""
+
 SCHEMA = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
@@ -63,15 +76,7 @@ CREATE TABLE IF NOT EXISTS automation_occurrences(
  UNIQUE(automation_id, scheduled_for)
 );
 CREATE INDEX IF NOT EXISTS idx_automation_occurrences_automation ON automation_occurrences(automation_id, created_at);
-CREATE TABLE IF NOT EXISTS memories(
- id TEXT PRIMARY KEY, data_json TEXT NOT NULL, status TEXT NOT NULL, updated_at TEXT NOT NULL
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
- id UNINDEXED, title, summary, content, tokenize='trigram'
-);
-CREATE TABLE IF NOT EXISTS memory_vectors(
- id TEXT PRIMARY KEY, model TEXT NOT NULL, content_hash TEXT NOT NULL, vector_json TEXT NOT NULL
-);
+""" + MEMORY_SCHEMA + """
 CREATE TABLE IF NOT EXISTS checkpoints(
  run_id TEXT PRIMARY KEY, conversation_id TEXT, sequence INTEGER NOT NULL,
  data_json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
@@ -147,9 +152,9 @@ class Database:
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[aiosqlite.Connection]:
         db = await aiosqlite.connect(self.path)
-        db.row_factory = aiosqlite.Row
-        await db.execute("PRAGMA foreign_keys=ON")
         try:
+            db.row_factory = aiosqlite.Row
+            await db.execute("PRAGMA foreign_keys=ON")
             yield db
         finally:
             await db.close()

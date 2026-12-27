@@ -51,6 +51,10 @@ export function useCareData() {
     queryKey: ['care', 'model'], enabled: connected,
     queryFn: () => rpc.call<ModelConfig>('care.model.get'),
   })
+  const localModel = useQuery({
+    queryKey: ['care', 'qwen'], enabled: connected,
+    queryFn: () => rpc.call<{ available: boolean, loaded: boolean, model: string, demo: boolean }>('care.qwen.status'),
+  })
   const plans = useQuery({
     queryKey: ['care', 'plans'], enabled: connected,
     queryFn: async () => (await rpc.call<{ tasks: Plan[] }>('task.list', { limit: 500 })).tasks,
@@ -78,7 +82,10 @@ export function useCareData() {
     return () => window.clearInterval(timer)
   }, [])
   const today = localStamp(timezone).slice(0, 10)
-  return { status, connected, profile, model, plans, preferences, approvals, runs, reviews, timezone, today }
+  useEffect(() => {
+    if (connected) void query.invalidateQueries({ queryKey: ['care', 'preferences'] })
+  }, [query, today, timezone, connected])
+  return { status, connected, profile, model, localModel, plans, preferences, approvals, runs, reviews, timezone, today }
 }
 
 export type CareData = ReturnType<typeof useCareData>

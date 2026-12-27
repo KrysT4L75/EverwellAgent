@@ -9,14 +9,19 @@ from .agent import ToolExecutor, _definition
 from .care_checks import (
     check_consent,
     clinical_question,
+    declines_log,
     existing_checkin,
+    glucose_needs_unit,
     measurement_date,
     missing_action,
     plan_confirmation,
     reading_request,
     validate_reading,
 )
+from .care_local import EDIT, LOCAL_TOOLS, WRITE, engine, local_history, measurement_metric
+from .care_memory import feedback
 from .care_plans import weekday
+from .care_preferences import slot_in
 from .care_reports import FIGURES_ONLY, REVIEW, STATES, VISIT, figures, progress, reading, requested_measures, summary_scope, visit_sheet
 from .care_route import READ_ONLY, intent
 from .health import HEALTH_SCHEMAS
@@ -49,8 +54,9 @@ _TOOLS = [
     _definition("task_update", "仅更新目标日期的现有步骤。改时段传原 id 和带原日期的新 title，打卡传 id、status、result。", {
         **_TASK, "steps": _CHANGES,
     }, ["task_id", "steps"]),
-    _definition("core_memory_update", "仅在用户明确要求记住时提交一项长期偏好候选。记录时段一律用 routine。", {
-        "key": {"type": "string", "enum": ["routine", "diet", "activity", "communication"]}, "value": _STR,
+    _definition("core_memory_update", "提交用户原话中的一项个人偏好。记录时段用 routine，含条件或其他习惯用 note 并引用本人原话。"
+                "只按实际返回状态说明是否生效。", {
+        "key": {"type": "string", "enum": ["routine", "diet", "activity", "communication", "note"]}, "value": _STR,
     }, ["key", "value"]),
     _definition("care_profile_update", "仅本人明确要求建档/改档时提交。数组是更新后的完整字段，需确认。", {
         "conditions": _TEXTS, "goals": _TEXTS, "notes": _STR, "timezone": _STR,
@@ -144,18 +150,22 @@ class CareExecutor(ToolExecutor):
         self.receipts: list[str] = []
         self.tasks: dict[str, dict] = {}
         self.windows: list[dict] = []
-        self.pending_preference = None
         self.loaded_records: dict[str, dict] = {}
+        self.match_count = 0
         self.denied: set[str] = set()
         self.task_dates: list[str] = []
         self.logged: list[dict] = []
 
     def tool_definitions(self, mode: str) -> tuple[list[dict], list[dict]]:
+        if intent.get() == "clarify_unit":
+            return [], []
         allowed = _READ | {"task_create"} if mode == "plan" else None
         if intent.get() in READ_ONLY:
             allowed = _READ
             if intent.get() in ("help", "hold"):
                 allowed = set()
+        if engine.get() == "qwen":
+            allowed = LOCAL_TOOLS if allowed is None else allowed & LOCAL_TOOLS
         return [t for t in _TOOLS if allowed is None or t["function"]["name"] in allowed], []
 
     def activate_tools(self, query: str, mode: str) -> dict:
@@ -220,6 +230,7 @@ class CareExecutor(ToolExecutor):
             summary = await app.health.summary({"timezone": app.timezone, **args}, measures=requested_measures(prompt))
             self.windows.append({k: summary[k] for k in ("start_date", "end_date", "timezone")} |
                                 {k: args[k] for k in ("metric", "unit", "context") if k in args})
+            self.match_count = summary["record_count"]
             self.loaded_records.update({r["id"]: r for r in summary["records"]})
             return dumps(_compact_summary(summary))
         if name == "health_correct" and arguments.get("record_id") not in self.loaded_records:
@@ -228,12 +239,40 @@ class CareExecutor(ToolExecutor):
             review = dict(arguments)
             if name in ("health_log", "health_correct"):
                 messages = (await app.conversation_get({"conversation_id": run["conversation_id"]}))["messages"]
-                user = [m["content"] for m in messages if m["role"] == "user" and m.get("name") not in ("care_review", "care_local")]
+                local = engine.get() == "qwen"
+                user = [m["content"] for m in messages if m["role"] == "user" and m.get("name") not in ("care_review", "care_local")
+                        and (m.get("name") == "care_qwen") == local]
                 current = reading_request(prompt) if name == "health_log" else prompt
                 prev = user[-2] if len(user) > 1 and current == prompt else ""
+                if local:
+                    tail = local_history(messages)
+                    prev = tail[0]["content"] if len(tail) == 3 and current == prompt else ""
+                    metric = measurement_metric(prev + current)
+                    if name == "health_correct":
+                        original = self.loaded_records[arguments["record_id"]]
+                        if (declines_log(current) or not EDIT.search(current) or self.match_count != 1
+                                or len(self.loaded_records) != 1 or original["metric"] != metric):
+                            raise ValueError("请明确要更正的唯一一条记录")
+                        numeric = {"value", "systolic", "diastolic", "heart_rate"}
+                        if not numeric.intersection(arguments) or any(
+                            k not in numeric | {"record_id", "request_id"} and v != original.get(k) for k, v in arguments.items()
+                        ):
+                            raise ValueError("本机对话仅更正读数，其他字段请在指标页核对")
+                    else:
+                        if prev:
+                            check_consent(name, prev)
+                        if not WRITE.search(prev + current) or EDIT.search(current) or re.search("查|看看|举例|假设|取消|不用|别记", current):
+                            raise ValueError("请明确要求保存这次测量")
+                        if not metric or arguments.get("metric") != metric or (arguments.get("note") and arguments["note"] not in prev + current):
+                            raise ValueError("请在指标页核对测量类型和备注")
+                        if metric == "weight":
+                            pattern = {"kg": "kg|千克|公斤", "lb": "lb|磅"}.get(arguments.get("unit"))
+                            if not pattern or not re.search(pattern, prev + current, re.I):
+                                raise ValueError("请先确认体重单位")
                 validate_reading(arguments, current, prev)
                 if name == "health_log":
-                    arguments = measurement_date(arguments, current, prev, datetime.now(ZoneInfo(app.timezone)).date())
+                    text = prev + "\n" + current if local and prev else current
+                    arguments = measurement_date(arguments, text, prev, datetime.now(ZoneInfo(app.timezone)).date(), require_one=local)
                     review = dict(arguments)
             if name == "health_correct":
                 review["original"] = reading(self.loaded_records[arguments["record_id"]])
@@ -256,8 +295,7 @@ class CareExecutor(ToolExecutor):
             return dumps(result)
         if name == "core_memory_update":
             result = await app.propose_preference(arguments["key"], arguments["value"], run)
-            if result["status"] == "candidate":
-                self.pending_preference = result["value"]
+            self.receipts.append(feedback(result))
             return dumps(result)
         if name == "task_list":
             tasks = await app.task_service.list(limit=100, status=arguments.get("status"))
@@ -278,7 +316,8 @@ class CareExecutor(ToolExecutor):
                 if changes:
                     await self._approve_once(run_id, call_id, name, {"task_id": before["id"], "changes": changes},
                                              "同意调整这些计划步骤吗？其余日期保持不变。")
-                result = await app.plans.update(arguments, run_id, expected_steps=before["steps"], readings=self.logged)
+                result = await app.plans.update(arguments, run_id, expected_steps=before["steps"], readings=self.logged,
+                                                chosen_slot=slot_in(prompt) if changes else "")
                 if result["duplicate"]:
                     self.receipts.append("计划中已有相同内容，未重复写入。")
                 else:
@@ -322,6 +361,23 @@ class CareExecutor(ToolExecutor):
         receipts = list(dict.fromkeys(self.receipts))
         if self.denied:
             return "\n".join([*receipts, "你拒绝的操作未执行，本轮不会再次申请。"]), None
+        if "health_log" in self.failed and declines_log(prompt) and not receipts:
+            return "好的，这次不保存。", None
+        if not receipts and (intent.get() == "clarify_unit" or ("health_log" in self.failed and glucose_needs_unit(prompt))):
+            if not needed and "mmol" in text.lower() and "mg/" in text.lower() and re.search(r"请问|请确认|[？?]", text):
+                return text, None
+            return "请确认这次血糖的原始单位是 mmol/L 还是 mg/dL？确认前不会保存。", None
+        if self.failed.intersection({"health_log", "health_correct"}) and not self.successes.intersection({"health_log", "health_correct"}):
+            return "本次测量未收到成功回执，请在指标记录页核对，没有自动重试。", None
+        if engine.get() == "qwen":
+            if receipts:
+                return "\n".join(receipts), None
+            if re.search(r"已.{0,18}(?:保存|记[录入下]|更正|修改|登记|存档|写入)|保存好了|记录好了", text):
+                return "本次没有收到写入回执，请核对读数和日期。", None
+            if self.windows and not EDIT.search(prompt):
+                rows = list(self.loaded_records.values())
+                return ("\n".join(reading(r) for r in rows[:10]) if rows else "没有查到符合条件的记录。"), None
+            return text or "请补充要登记或查询的读数信息。", None
         if ("task_get" in self.successes and len(self.tasks) == 1 and self.successes <= _READ
                 and not self.failed and not self.evidence and not self.windows and needed in (None, "task_update")):
             task = next(iter(self.tasks.values()))
@@ -360,9 +416,6 @@ class CareExecutor(ToolExecutor):
             receipts.append("另有操作未收到成功回执，请在对应页面核对。")
         elif needed and needed not in self.successes and not receipts:
             return "尚未收到本机保存成功的回执。请先在对应页面核对记录，避免重复提交。", None
-        if self.pending_preference:
-            desc = f"已提交待审核的偏好「{self.pending_preference}」。在档案与偏好中确认后才会生效，现有安排不会自动改变。"
-            receipts.append(desc)
         if self.evidence:
             if not self.evidence["results"]:
                 return "\n".join([*receipts, "内置资料里没有找到足以回答这个问题的依据。个人诊疗请向医生核实。"]), None

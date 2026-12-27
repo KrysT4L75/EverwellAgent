@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 from datetime import UTC, date, datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
+from .care_preferences import SLOTS, TOPICS, Preference, has_time, record_topic, slot_in, with_slot
 from .care_reports import reading
 from .tasks import TaskService
-from .util import dumps, loads
+from .util import dumps, loads, now, uid
 
 if TYPE_CHECKING:
     from .care import CareApplication
@@ -97,6 +99,10 @@ class CareTaskService(TaskService):
         changes = {s["id"]: s for s in incoming}
         for step in steps:
             change = changes.get(step["id"], {})
+            if "title" in change:
+                step.pop("slot_edit", None)
+                if change.get("slot_edit"):
+                    step["slot_edit"] = change["slot_edit"]
             if "status" in change:
                 step["reading_ids"] = change.get("reading_ids", [])
         return steps
@@ -156,15 +162,95 @@ class CarePlans:
         self.app = app
         self.lock = asyncio.Lock()
 
+    async def draft(self, params: dict) -> dict:
+        """A small offline entry point using the same pending-plan flow as task_create."""
+        topic, slot = params.get("topic"), params.get("slot", "")
+        days = params.get("days", 3)
+        if topic not in TOPICS or slot not in ("", *SLOTS) or type(days) is not int or days not in (3, 7):
+            raise ValueError("请选择记录项目、时段和计划天数")
+        start = self.app.memory_service.today()
+        title = f"{days} 天{TOPICS[topic]}记录"
+        goal = f"每天整理一次{TOPICS[topic]}记录"
+        cid = (await self.app.conversation_create({"title": title}))["conversation"]["id"]
+        steps = [{"title": f"{start + timedelta(days=i)} {slot}记录{TOPICS[topic]}"} for i in range(days)]
+        return await self.create({"title": title, "goal": goal, "steps": steps},
+                                 {"conversation_id": cid, "user_message": slot, "id": None})
+
+    async def reschedule(self, params: dict) -> dict:
+        task = await self.app.task_service.get(params["task_id"])
+        step = next((s for s in task["steps"] if s["id"] == params["step_id"]), None)
+        if not step or step["title"] != params["expected_title"]:
+            raise ValueError("计划已有变化，请刷新后重试")
+        title = with_slot(step["title"], params["slot"])
+        return await self.update({"task_id": task["id"], "steps": [{"id": step["id"], "title": title}]},
+                                 expected_steps=task["steps"], chosen_slot=params["slot"])
+
+    async def edit_patterns(self) -> list[tuple[Preference, list[dict]]]:
+        """Two separate decisions for different dates. Only the latest edit of each step counts."""
+        since = datetime.now(UTC) - timedelta(days=21)
+        by_topic: dict[str, list[dict]] = {}
+        for task in await self.app.task_service.list(limit=100):
+            if task["status"] not in ("active", "completed"):
+                continue
+            for step in task["steps"]:
+                edit = step.get("slot_edit")
+                if not edit or datetime.fromisoformat(edit["at"]) < since:
+                    continue
+                by_topic.setdefault(edit["topic"], []).append(
+                    {**edit, "task_id": task["id"], "step_id": step["id"], "date": str(_step_date(step["title"]))}
+                )
+        patterns = []
+        for topic, edits in by_topic.items():
+            # Never turn a pair of Tuesdays into an everyday default. Use the
+            # planned date, not the timestamp of the edit or a check-in.
+            daily = {}
+            for edit in sorted(edits, key=lambda e: e["at"], reverse=True):
+                daily.setdefault(edit["date"], edit)
+            days = list(daily.values())
+            by_weekday: dict[int, list[dict]] = {}
+            for edit in days:
+                index = date.fromisoformat(edit["date"]).weekday()
+                by_weekday.setdefault(index, []).append(edit)
+
+            def matches(pair: list[dict]) -> bool:
+                return len(pair) >= 2 and pair[0]["slot"] == pair[1]["slot"] and pair[0]["action"] != pair[1]["action"]
+
+            specific = [(index, pair[:2]) for index, pair in by_weekday.items() if matches(pair)]
+            if specific:
+                for index, pair in specific:
+                    slot = pair[0]["slot"]
+                    label = weekday(date.fromisoformat(pair[0]["date"]))
+                    pref = Preference("routine." + topic, f"{label}{slot}记录{TOPICS[topic]}", slot, weekday=index)
+                    patterns.append((pref, pair))
+            elif matches(days) and len({e["slot"] for e in days[:4]}) == 1:
+                slot = days[0]["slot"]
+                patterns.append((Preference("routine." + topic, f"{slot}记录{TOPICS[topic]}", slot), days[:2]))
+        return sorted(patterns, key=lambda p: p[1][0]["at"], reverse=True)
+
+    async def verify_edits(self, meta: dict) -> bool:
+        return any(meta.get("scope") == pref.scope and meta.get("slot") == pref.slot and meta.get("edits") == edits
+                   and meta.get("weekday") == pref.weekday and meta.get("content") == pref.content
+                   for pref, edits in await self.edit_patterns())
+
     async def create(self, arguments: dict, run: dict) -> dict:
         raw = arguments.get("steps")
         if not isinstance(raw, list) or not 1 <= len(raw) <= 60:
             raise ValueError("请提供 1 到 60 个带日期的步骤")
         steps = []
+        preferences = await self.app.memory_service.active_preferences()
+        # A user-specified time or a hard constraint takes precedence over a default.
+        request = run.get("user_message", "") + " ".join(_texts(arguments.get("constraints", [])))
+        apply_default = not has_time(request) and not re.search(r"不沿用|不参考|不按|不要用|先不排|留空|不定时|不限时", request)
         for index, step in enumerate(raw, 1):
             if not isinstance(step, dict):
                 raise ValueError("步骤格式无效")
             title = _title(step.get("title", ""))
+            topic = record_topic(title)
+            if topic and apply_default and (slot_in(title) or not has_time(title)):
+                selected = self.app.memory_service.effective(preferences, str(_step_date(title)))
+                pref = selected.get("routine." + topic)
+                if pref:
+                    title = with_slot(title, pref["preference"]["slot"])
             steps.append({"id": f"d{index}", "title": title})
         if len({s["title"] for s in steps}) != len(steps):
             raise ValueError("同一日期的同一项任务只能有一步")
@@ -191,7 +277,7 @@ class CarePlans:
             return {"task": task, "duplicate": False}
 
     async def update(self, params: dict, run_id: str | None = None, *, expected_steps: list | None = None,
-                     readings: list[dict] | None = None) -> dict:
+                     readings: list[dict] | None = None, chosen_slot: str = "") -> dict:
         if set(params) - {"task_id", "steps"}:
             raise ValueError("只能按已有步骤 ID 打卡或调整时段")
         updates = params.get("steps")
@@ -206,6 +292,7 @@ class CarePlans:
             by_id = {s["id"]: s for s in task["steps"]}
             today = datetime.now(ZoneInfo(self.app.timezone)).date()
             changes, seen = [], set()
+            action = run_id or uid()
             for patch in updates:
                 if not isinstance(patch, dict) or set(patch) - {"id", "title", "status", "result"}:
                     raise ValueError("只允许修改步骤的时段、状态和实际反馈")
@@ -220,7 +307,16 @@ class CarePlans:
                     title = _title(change["title"])
                     if _step_date(title) != day or day < today or current["status"] in {"completed", "skipped"}:
                         raise ValueError("不要改动日期或重排已过期、有结果的步骤")
-                    change["title"] = title
+                    before = current["title"]
+                    if title == before:
+                        # A check-in may echo the step title. It must neither remove nor add timing evidence.
+                        del change["title"]
+                    else:
+                        change["title"] = title
+                    topic = record_topic(before)
+                    if (topic and chosen_slot and slot_in(title) == chosen_slot and slot_in(before) != chosen_slot
+                            and (slot_in(before) or not has_time(before)) and with_slot(before, chosen_slot) == title):
+                        change["slot_edit"] = {"action": action, "at": now(), "topic": topic, "slot": chosen_slot}
                 if "status" in change or "result" in change:
                     status = change.get("status")
                     if status not in {"completed", "skipped", "pending"} or day > today:
@@ -242,7 +338,13 @@ class CarePlans:
                 return {"task": task, "duplicate": True}
             saved = await self.app.task_service.update(task["id"], {"steps": changes}, run_id=run_id)
             await self.app.task_service._resolve_readings([saved])
-            return {"task": saved, "duplicate": False}
+        if any("title" in change for change in changes):
+            # The edit is already durable. Suggestion failure must never turn a success into a failed receipt.
+            try:
+                await self.app.memory_service.refresh_suggestion()
+            except Exception as exc:
+                logging.getLogger(__name__).warning("Time preference unavailable (%s)", type(exc).__name__)
+        return {"task": saved, "duplicate": False}
 
     async def checkin(self, params: dict) -> dict:
         step = {"id": params["step_id"], "status": params["status"]}

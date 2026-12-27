@@ -22,10 +22,17 @@ with patch.object(dotenv, "load_dotenv", return_value=False):
     from everwell.secrets import SecretStore
     from everwell.server import create_app
 
-PREFERENCE = "习惯晚饭后记饮食"
+PREFERENCE = "晚饭后记录饮食"
 PACKAGE = "chronic-care"
 SOURCE = BACKEND / "everwell" / "skills" / PACKAGE / "SKILL.md"
-CHECKS = dict.fromkeys(["relevance", "source", "applicability", "sensitive_information", "prompt_injection"], True)
+
+
+async def seed_preference(host):
+    cid = (await host.conversation_create({"title": "记录习惯"}))["conversation"]["id"]
+    await host.conversation_send({"conversation_id": cid, "content": "请记住，以后" + PREFERENCE})
+    (candidate,) = (await host.memory_list({}))["candidates"]
+    assert candidate["source_verified"] and candidate["core_key"] == "routine.diet"
+    await host.memory_approve({"memory_id": candidate["id"], "revision": candidate["revision"]})
 
 
 @asynccontextmanager
@@ -127,10 +134,7 @@ async def check(root):
             }
             snapshot = await app.rsi.snapshot(PACKAGE)
             assert snapshot["skill"]["instructions"] == instructions.strip()
-            preference = await app.memory_service.create(
-                title="记录习惯", summary=PREFERENCE, content=PREFERENCE, source_ref="合成用例", core_key="routine"
-            )
-            await app.memory_approve({"memory_id": preference["id"], "checks": CHECKS})
+            await seed_preference(app)
             cid = (await app.conversation_create({}))["conversation"]["id"]
             plan = await app.conversation_send({"conversation_id": cid, "content": "制定计划", "mode": "plan"})
             tid = plan["plan_task_id"]
@@ -161,6 +165,7 @@ async def check(root):
             assert len(updated) == 7 and updated[1]["status"] == "completed"
             assert updated[0] == task["steps"][0] and updated[2:] == task["steps"][2:]
             assert not (await app.memory_list({}))["candidates"]
+            assert await app.memory_service.core_entries() == {"routine.diet": PREFERENCE}
             print("补记只修改第二天，其他六天不变，临时信息未进入记忆候选")
             await app.skill_set_enabled({"name": PACKAGE, "scope": "project", "enabled": False})
         async with running(settings) as app:

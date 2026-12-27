@@ -201,7 +201,7 @@ def create_app(application: Application | None = None) -> FastAPI:
         if application.settings.web_dir and origin not in application.settings.allowed_origins:
             await ws.close(code=1008)
             return
-        dev_origins = {"http://localhost:5173", "http://127.0.0.1:5173", "file://"}
+        dev_origins = {"http://localhost:5175", "http://127.0.0.1:5175", "file://"}
         # Desktop clients are local. Browser tabs on an unrelated site cannot query either workspace.
         if not application.settings.web_dir and (
             not ws.client or ws.client.host not in LOOPBACK
@@ -235,6 +235,7 @@ def create_app(application: Application | None = None) -> FastAPI:
             await channel.remove(ws)
             for task in tasks:
                 task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     if application.settings.web_dir:
         app.mount("/", StaticFiles(directory=application.settings.web_dir, html=True), name="web")

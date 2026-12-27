@@ -22,7 +22,6 @@ with patch.object(dotenv, "load_dotenv", return_value=False):
     from everwell.server import create_app
     from everwell.util import now
 
-_CHECKS = dict.fromkeys(("relevance", "source", "applicability", "sensitive_information", "prompt_injection"), True)
 _KEY = "synthetic-credential-for-isolation-test"
 
 
@@ -106,6 +105,10 @@ def test_rpc_capabilities_and_skill_directories_are_disjoint(isolated):
             "health.summary",
             "health.correct",
             "health.void",
+            "care.plan.draft",
+            "care.plan.reschedule",
+            "care.preferences.discovery",
+            "memory.undo",
             "care.profile.get",
             "care.visit.summary",
             "care.model.update",
@@ -176,7 +179,7 @@ def test_source_install_preserves_existing_data_without_creating_empty_databases
     from everwell import data_directory
 
     fresh = data_directory(tmp_path)
-    assert fresh == tmp_path / ".everwell"
+    assert fresh == tmp_path / ".everwell-v0.3.0"
     assert replace(isolated, data_dir=fresh).database == fresh / "everwell.db"
     old = tmp_path / ".koreagent-next"
     (old / "care").mkdir(parents=True)
@@ -185,7 +188,8 @@ def test_source_install_preserves_existing_data_without_creating_empty_databases
         database.touch()
         assert replace(isolated, data_dir=folder).database == database
         assert not (folder / "everwell.db").exists()
-    assert data_directory(tmp_path) == old
+    (tmp_path / ".everwell").mkdir()
+    assert data_directory(tmp_path) == fresh
     fresh.mkdir()
     assert data_directory(tmp_path) == fresh
 
@@ -343,10 +347,11 @@ def test_stale_preference_review_and_rejected_replacement_preserve_approved_valu
         first = "习惯早饭后记录饮食"
         client.portal.call(_propose, app.state.care, cid, first)
         (original,) = care.call("memory.list")["candidates"]
-        review = {"memory_id": original["id"], "revision": original["revision"], "checks": _CHECKS}
+        review = {"memory_id": original["id"], "revision": original["revision"]}
         assert not care.call("memory.list")["active"]
-        care.call("memory.approve", {**review, "checks": {**_CHECKS, "source": False}}, error=-32602)
-        care.call("memory.approve", review)
+        care.call("memory.approve", {"memory_id": original["id"]}, error=-32602)
+        approved = care.call("memory.approve", review)["memory"]
+        assert approved["review"]["decision"] == "confirmed" and "checks" not in approved["review"]
         client.portal.call(_propose, app.state.care, cid, "习惯午饭后记录饮食")
         (prior,) = care.call("memory.list")["candidates"]
         client.portal.call(_propose, app.state.care, cid, "习惯晚饭后记录饮食")
@@ -354,7 +359,7 @@ def test_stale_preference_review_and_rejected_replacement_preserve_approved_valu
         assert proposed["id"] == prior["id"] and proposed["revision"] > prior["revision"]
         assert proposed["supersedes_id"] == original["id"]
         stale = {"memory_id": prior["id"], "revision": prior["revision"]}
-        care.call("memory.approve", {**stale, "checks": _CHECKS}, error=-32602)
+        care.call("memory.approve", {**stale}, error=-32602)
         care.call("memory.quarantine", {**stale, "reason": "旧版本"}, error=-32602)
         care.call("memory.quarantine", {"memory_id": proposed["id"], "revision": proposed["revision"], "reason": "保留原偏好"})
         assert general.call("memory.list")["active_count"] == 0
@@ -362,7 +367,7 @@ def test_stale_preference_review_and_rejected_replacement_preserve_approved_valu
     with TestClient(create_app(Application(isolated))) as client, client.websocket_connect("/rpc/care") as ws:
         state = Rpc(ws).call("memory.list")
         assert not state["candidates"] and [item["id"] for item in state["active"]] == [original["id"]]
-        assert first in state["core"] and proposed["content"] not in state["core"]
+        assert "早饭后记录饮食" in state["core"] and proposed["content"] not in state["core"]
 
 
 @pytest.mark.parametrize("web", [False, True])
@@ -373,15 +378,15 @@ def test_origin_policy_on_both_routes(isolated, web):
         isolated = replace(isolated, web_dir=directory)
     with TestClient(create_app(Application(isolated)), base_url="http://localhost:8765") as client:
         for route in ("/rpc", "/rpc/care"):
-            rejected = ["https://untrusted.example", "null"]
+            rejected = ["https://untrusted.example", "null", "http://127.0.0.1:5173"]
             if web:
-                rejected.extend(["http://127.0.0.1:5173", "file://"])
+                rejected.extend(["http://127.0.0.1:5175", "file://"])
             for origin in rejected:
                 with pytest.raises(WebSocketDisconnect) as denial:
                     with client.websocket_connect(route, headers={"host": "localhost:8765", "origin": origin}):
                         pytest.fail("Untrusted browser origin was accepted")
                 assert denial.value.code == 1008
-            accepted = ["http://localhost:8765"] if web else ["http://127.0.0.1:5173", "file://"]
+            accepted = ["http://localhost:8765"] if web else ["http://127.0.0.1:5175", "file://"]
             for origin in accepted:
                 with client.websocket_connect(route, headers={"host": "localhost:8765", "origin": origin}) as ws:
                     assert Rpc(ws).call("conversation.list")["conversations"] == []

@@ -37,18 +37,19 @@ def docker_command(benchmark: str, row: dict, image: str) -> list[str]:
     for name in env_names:
         if name in os.environ:
             command.extend(["-e", name])
-    command.extend(["-e", "KORENEXT_BENCHMARK_CONTAINER=true", "-e", "KORENEXT_DATA_DIR=/tmp/everwell-data",
+    command.extend(["-e", "KORENEXT_BENCHMARK_CONTAINER=true", "-e", "EVERWELL_V03_DATA_DIR=/tmp/everwell-data",
                     "-e", f"KORENEXT_MAX_STEPS={os.environ.get('KORENEXT_MAX_STEPS', '50')}",
                     "-e", f"KORENEXT_RUN_WARNING_MODEL_CALLS={os.environ.get('KORENEXT_RUN_WARNING_MODEL_CALLS', '48')}",
                     "-e", f"KORENEXT_RUN_FINALIZATION_MODEL_CALLS={os.environ.get('KORENEXT_RUN_FINALIZATION_MODEL_CALLS', '56')}",
                     "-e", f"KORENEXT_RUN_HARD_MODEL_CALLS={os.environ.get('KORENEXT_RUN_HARD_MODEL_CALLS', '64')}"])
     if benchmark == "swebench":
-        command.extend(["-e", "KORENEXT_WORKSPACE_DIR=/tmp/everwell-workspace", image,
+        command.extend(["-e", "KORENEXT_WORKSPACE_DIR=/tmp/everwell-workspace", "-e", "EVERWELL_V03_WORKSPACE_DIR=/tmp/everwell-workspace", image,
                         "python", "-m", "everwell.benchmark_worker"])
     else:
         backend = Path(__file__).resolve().parents[1]
         command.extend(["--mount", f"type=bind,src={backend},dst=/opt/everwell,readonly",
-                        "-e", "KORENEXT_WORKSPACE_DIR=/testbed", "-e", "PYTHONPATH=/opt/everwell:/tmp/everwell-deps",
+                        "-e", "KORENEXT_WORKSPACE_DIR=/testbed", "-e", "EVERWELL_V03_WORKSPACE_DIR=/testbed",
+                        "-e", "PYTHONPATH=/opt/everwell:/tmp/everwell-deps",
                         "--entrypoint", "bash", str(row["image_name"]), "-lc",
                         "source ~/.bashrc; conda activate testbed 2>/dev/null || true; "
                         "python -m pip install --quiet --target /tmp/everwell-deps -r /opt/everwell/requirements.txt "

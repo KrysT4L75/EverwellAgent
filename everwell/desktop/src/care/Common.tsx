@@ -39,4 +39,4 @@ export function Dialog({ title, close, busy, children }: {
   </dialog>
 }
 
-export const privacy = '调用模型时，对话、健康档案和相关记录会发送给 DeepSeek。手动记录和内置指南查询在本机完成。'
+export const privacy = '使用 DeepSeek 时，相关对话、记忆、档案和记录会发送给它。手动录入和内置指南查询在本机完成。'

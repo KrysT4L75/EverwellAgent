@@ -341,12 +341,10 @@ async def test_unsupported_numeric_detail_replaced_by_source_text(app):
 
 async def test_preference_excludes_transient_instruction(app):
     text = "请记住午休记录饮食，现有计划和提醒不改。"
-    answer, _, _ = await turn(
-        app, text, tool("core_memory_update", key="routine", value="以后新计划的饮食记录安排在午休时；现有计划与提醒保持不变"), "done",
-    )
+    answer, _, _ = await turn(app, text)
     memory = await app.memory_list({})
-    assert "待审核" in answer and not memory["core"]
-    assert [m["content"] for m in memory["candidates"]] == ["以后新计划的饮食记录安排在午休时"]
+    assert "确认" in answer and not memory["core"]
+    assert [m["content"] for m in memory["candidates"]] == ["午休记录饮食"]
 
 
 @pytest.mark.parametrize("message", [

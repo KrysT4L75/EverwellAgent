@@ -1,3 +1,4 @@
+param([switch]$Web, [switch]$NoBrowser, [switch]$Check, [switch]$ModelDemo)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
@@ -30,7 +31,7 @@ function Invoke-CheckedCommand {
 }
 
 $PyLauncher = Get-Command 'py.exe' -ErrorAction SilentlyContinue
-if (-not $PyLauncher) {
+if (-not $PyLauncher -and (-not (Test-Path -LiteralPath $Python) -or -not (Test-Path -LiteralPath $Pip))) {
   throw 'Python launcher (py.exe) was not found. Install Python 3.12 and enable the Python launcher.'
 }
 
@@ -56,7 +57,7 @@ if (-not (Test-Path -LiteralPath $Python) -or -not (Test-Path -LiteralPath $Pip)
 
 # Check for dependencies without importing missing modules: Windows PowerShell 5
 # treats a Python traceback on stderr as a terminating error under Stop.
-& $Python -c "import importlib.util, sys; sys.exit(not all(importlib.util.find_spec(name) for name in ('fastapi', 'uvicorn')))"
+& $Python -c "import importlib.util, sys; sys.exit(not all(importlib.util.find_spec(name) for name in ('fastapi', 'uvicorn', 'socksio')))"
 $BackendDependenciesReady = $LASTEXITCODE -eq 0
 if (-not $BackendDependenciesReady) {
   Write-Host '[Everwell] Installing backend dependencies...'
@@ -66,6 +67,37 @@ if (-not $BackendDependenciesReady) {
 }
 
 $NpmCommand = Get-Command 'npm.cmd' -ErrorAction SilentlyContinue
+if ($Web -or $Check -or $ModelDemo) {
+  $Index = Join-Path $Desktop 'dist\index.html'
+  $Sources = @((Join-Path $Desktop 'src'), (Join-Path $Desktop 'public'), (Join-Path $Desktop 'index.html'), (Join-Path $Desktop 'vite.config.ts'),
+    (Join-Path $Desktop 'package-lock.json'), (Join-Path $Desktop 'package.json'))
+  if (-not (Test-Path -LiteralPath $Index) -or
+      (Get-ChildItem -LiteralPath $Sources -File -Recurse | Where-Object LastWriteTime -gt (Get-Item -LiteralPath $Index).LastWriteTime | Select-Object -First 1)) {
+    $Vite = Join-Path $NodeModules 'vite\bin\vite.js'
+    $Node = Get-Command 'node.exe' -ErrorAction SilentlyContinue
+    $InstalledLock = Join-Path $NodeModules '.package-lock.json'
+    $LockCurrent = (Test-Path -LiteralPath $InstalledLock) -and
+      (Get-Item -LiteralPath $InstalledLock).LastWriteTime -ge (Get-Item -LiteralPath (Join-Path $Desktop 'package-lock.json')).LastWriteTime
+    if ($Node -and (Test-Path -LiteralPath $Vite) -and ($LockCurrent -or -not $NpmCommand)) {
+      Push-Location $Desktop
+      try {
+        Invoke-CheckedCommand -FilePath $Node.Source -Arguments @($Vite, 'build') -FailureMessage 'Web build failed.'
+      } finally {
+        Pop-Location
+      }
+    } else {
+      if (-not $NpmCommand) { throw 'Install Node.js 20+ with npm to build the web interface.' }
+      Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'ci', '--ignore-scripts', '--no-audit', '--no-fund') -FailureMessage 'npm ci failed.'
+      Invoke-CheckedCommand -FilePath $NpmCommand.Source -Arguments @('--prefix', $Desktop, 'run', 'build:web') -FailureMessage 'Web build failed.'
+    }
+  }
+  $WebArgs = @('-IB', (Join-Path $PSScriptRoot 'start_local.py'))
+  if ($NoBrowser) { $WebArgs += '--no-browser' }
+  if ($Check) { $WebArgs += '--check' }
+  if ($ModelDemo) { $WebArgs += '--model-demo' }
+  Invoke-CheckedCommand -FilePath $Python -Arguments $WebArgs -FailureMessage 'Local service stopped.'
+  return
+}
 if (-not $NpmCommand) {
   throw 'npm.cmd was not found. Install Node.js 20 or newer and reopen PowerShell.'
 }

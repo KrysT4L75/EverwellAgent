@@ -1,4 +1,4 @@
-const defaultRpcUrl = 'ws://127.0.0.1:8765/rpc'
+const defaultRpcUrl = 'ws://127.0.0.1:8767/rpc'
 export type Workspace = 'care' | 'general'
 
 export type Channel = Workspace | 'auto'
